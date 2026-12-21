@@ -211,11 +211,18 @@ build_phase() {
   local -a gnargs=(
     --runtime-mode="$mode" --embedder-for-target --no-build-embedder-examples
     --disable-desktop-embeddings
-    --no-goma --no-rbe --no-stripped --no-enable-unittests
+    --no-rbe --no-stripped --no-enable-unittests
     --no-dart-version-git-info --linux-cpu "$linux_cpu" --target-os linux
     --target-sysroot "$sysroot" --target-toolchain "$clang_root"
     --target-triple "$triple"
   )
+
+  # Engines before 3.52 take --no-goma; flutter/flutter#196212 removed the goma
+  # flags, and gn rejects one it does not know. Read into a variable, not a
+  # pipe to `grep -q`: under pipefail its early exit would fail the test.
+  local gn_help
+  gn_help=$(./flutter/tools/gn --help 2>&1 || true)
+  case "$gn_help" in *--no-goma*) gnargs+=(--no-goma) ;; esac
 
   # EMB_NO_LTO makes the release link far lighter (a memory-constrained
   # validation; production keeps LTO).
