@@ -59,7 +59,7 @@ jobs:
       matrix: ${{ steps.gen.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@v1.8.2
+      - uses: dart-lang/setup-dart@v1.9.0
         with:
           sdk: "stable"
       # `dart run` triggers packagekit_dart's native build hook (vendored
@@ -111,7 +111,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libsystemd-dev cmake ninja-build
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@v1.8.2
+      - uses: dart-lang/setup-dart@v1.9.0
         with:
           sdk: "stable"
       - run: dart pub get
@@ -136,7 +136,7 @@ jobs:
       EXAMPLE: examples/cross/app-bundle
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@v1.8.2
+      - uses: dart-lang/setup-dart@v1.9.0
         with:
           sdk: "stable"
       - name: 🔧 Install native build dependencies
@@ -208,7 +208,7 @@ jobs:
       APP_ID: com.example.InitCi
     steps:
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@v1.8.2
+      - uses: dart-lang/setup-dart@v1.9.0
         with:
           sdk: "stable"
       - name: 🔧 Install build tools, flatpak and flatpak-builder
@@ -329,7 +329,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libsystemd-dev cmake ninja-build
       - uses: actions/checkout@v7
-      - uses: dart-lang/setup-dart@v1.8.2
+      - uses: dart-lang/setup-dart@v1.9.0
         with:
           sdk: "stable"
       - run: dart pub get
