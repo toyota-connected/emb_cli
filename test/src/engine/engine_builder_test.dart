@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:emb_cli/src/cache/cas.dart';
@@ -304,6 +305,102 @@ void main() {
     expect(r.status, EngineBuildStatus.failed);
     expect(r.message, contains('(build) exited 4: ninja: build stopped'));
     expect(Directory(buildOut).existsSync(), isFalse);
+  });
+
+  group('runEngineRecipe', () {
+    test('hands over every line as it arrives and keeps only a tail', () async {
+      final lines = <String>[];
+      final r = await runEngineRecipe(
+        'bash',
+        const [
+          '-c',
+          r'''
+for i in $(seq 1 500); do echo "out $i"; done
+echo "why it stopped" >&2
+exit 7
+''',
+        ],
+        onLine: lines.add,
+        tailLines: 10,
+      );
+      expect(r.exitCode, 7);
+      expect(lines, hasLength(501));
+      expect(lines.where((l) => l.startsWith('out ')), hasLength(500));
+      expect(lines, contains('why it stopped'));
+      expect(r.stdout, isEmpty);
+      expect('${r.stderr}'.split('\n'), hasLength(10));
+    });
+
+    test('a line arrives while the recipe is still running', () async {
+      final seen = Completer<void>();
+      final sw = Stopwatch()..start();
+      Duration? at;
+      final done = runEngineRecipe(
+        'bash',
+        ['-c', 'echo early; sleep 2; echo late'],
+        onLine: (l) {
+          if (l == 'early' && !seen.isCompleted) {
+            at = sw.elapsed;
+            seen.complete();
+          }
+        },
+      );
+      await seen.future.timeout(const Duration(seconds: 2));
+      await done;
+      expect(at, lessThan(const Duration(seconds: 1)));
+      expect(sw.elapsed, greaterThan(const Duration(seconds: 1)));
+    });
+
+    test('ninja reports on stdout: its last line is the reason', () async {
+      final builder = EngineBuilder(store: store, buildScript: script);
+      script.writeAsStringSync(
+        r'''
+case "$1" in
+  fetch) mkdir -p "$6/engine/src" ;;
+  build)
+    echo "[build-engine build] gn" >&2
+    sleep 0.2
+    echo "ninja: build stopped: subcommand failed."
+    exit 1 ;;
+esac
+''',
+      );
+      final r = await builder.build(
+        commit: 'abc',
+        arch: 'x86_64',
+        mode: 'release',
+      );
+      expect(r.status, EngineBuildStatus.failed);
+      expect(
+        r.message,
+        contains('(build) exited 1: ninja: build stopped: subcommand failed.'),
+      );
+    });
+
+    test('the builder passes the lines of the recipe to onOutput', () async {
+      final lines = <String>[];
+      script.writeAsStringSync(
+        r'''
+echo "phase $1"
+case "$1" in
+  fetch) mkdir -p "$6/engine/src" ;;
+  build) mkdir -p "$6/engine-sdk" ;;
+esac
+''',
+      );
+      final builder = EngineBuilder(
+        store: store,
+        buildScript: script,
+        onOutput: lines.add,
+      );
+      final r = await builder.build(
+        commit: 'abc',
+        arch: 'x86_64',
+        mode: 'release',
+      );
+      expect(r.status, EngineBuildStatus.built);
+      expect(lines, ['phase fetch', 'phase build']);
+    });
   });
 
   group('store key', () {

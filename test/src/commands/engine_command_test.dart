@@ -8,6 +8,7 @@ import 'package:emb_cli/src/engine/engine_builder.dart';
 import 'package:emb_cli/src/engine/engine_toolchain.dart';
 import 'package:emb_cli/src/exec/container_launcher.dart';
 import 'package:emb_cli/src/host/host_info.dart';
+import 'package:emb_cli/src/step_reporter.dart';
 import 'package:emb_cli/src/verbosity.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
@@ -619,9 +620,75 @@ void main() {
     expect(usage, contains('emb engine --fetch-source'));
   });
 
+  group('recipe output', () {
+    test('at -v every line is printed', () {
+      final h = _Harness();
+      final step = _RecordingStep();
+      final sink = EngineCommand(logger: h.logger).recipeOutputSink(
+        step,
+        'Engine release',
+        verbosity: Verbosity.verbose,
+      );
+      sink('[1/9] CXX a.o');
+      sink('[2/9] CXX b.o');
+      expect(h.infos, ['  [1/9] CXX a.o', '  [2/9] CXX b.o']);
+      expect(step.updates, isEmpty);
+    });
+
+    test('otherwise the step label follows it, at most once a second', () {
+      final h = _Harness();
+      final step = _RecordingStep();
+      var t = DateTime(2026);
+      final sink = EngineCommand(logger: h.logger).recipeOutputSink(
+        step,
+        'Engine release',
+        verbosity: Verbosity.normal,
+        now: () => t,
+      );
+      sink('[1/9] CXX a.o');
+      sink('[2/9] CXX b.o');
+      t = t.add(const Duration(milliseconds: 900));
+      sink('[3/9] CXX c.o');
+      t = t.add(const Duration(milliseconds: 200));
+      sink('   ');
+      sink('[4/9] CXX d.o');
+      expect(step.updates, [
+        'Engine release: [1/9] CXX a.o',
+        'Engine release: [4/9] CXX d.o',
+      ]);
+      expect(h.infos, isEmpty);
+    });
+
+    test('a long line is cut and terminal escapes are dropped', () {
+      final h = _Harness();
+      final step = _RecordingStep();
+      final sink = EngineCommand(logger: h.logger).recipeOutputSink(
+        step,
+        'Engine source',
+        verbosity: Verbosity.normal,
+      );
+      sink('\x1B[32m[5/9]\x1B[0m ${'x' * 200}\r');
+      final u = step.updates.single;
+      expect(u, startsWith('Engine source: [5/9] xxx'));
+      expect(u, endsWith('…'));
+      expect(u.length, 'Engine source: '.length + 65);
+      expect(u, isNot(contains('\x1B')));
+    });
+  });
+
   test('a stray positional argument is rejected', () async {
     final h = _Harness();
     expect(() => h.run(['extra']), throwsA(isA<UsageException>()));
     expect(h.engines, isEmpty);
   });
+}
+
+class _RecordingStep implements StepHandle {
+  final updates = <String>[];
+  @override
+  void complete([String? message]) {}
+  @override
+  void fail([String? message]) {}
+  @override
+  void update(String message) => updates.add(message);
 }

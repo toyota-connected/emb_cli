@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:emb_cli/src/cache/store.dart';
@@ -60,6 +63,57 @@ typedef EngineProcessRunner =
       Map<String, String>? environment,
     });
 
+/// How many of the recipe's last lines [runEngineRecipe] keeps.
+const engineRecipeTailLines = 40;
+
+/// Runs the engine recipe, handing each line it prints to [onLine] as it
+/// arrives, and keeping only its last [tailLines] lines.
+///
+/// A fetch or a build runs for minutes to hours and prints throughout
+/// (`gclient sync -v`, ninja's edge counter). Buffering all of it until the
+/// end showed nothing meanwhile and held the whole log in memory.
+///
+/// The result's `stderr` is that tail, stdout and stderr together in the order
+/// they arrived: ninja reports a failed edge on stdout, the recipe its own
+/// errors on stderr, and the last line of either is why it stopped. `stdout`
+/// is empty.
+Future<ProcessResult> runEngineRecipe(
+  String exe,
+  List<String> args, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+  void Function(String line)? onLine,
+  int tailLines = engineRecipeTailLines,
+}) async {
+  final proc = await Process.start(
+    exe,
+    args,
+    workingDirectory: workingDirectory,
+    environment: environment,
+  );
+  final tail = Queue<String>();
+  void take(String line) {
+    tail.addLast(line);
+    if (tail.length > tailLines) tail.removeFirst();
+    onLine?.call(line);
+  }
+
+  Future<void> drain(Stream<List<int>> s) => s
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .transform(const LineSplitter())
+      .forEach(take);
+
+  // Drain while the child runs: a child that fills a pipe blocks.
+  final drained = [drain(proc.stdout), drain(proc.stderr)];
+  final code = await proc.exitCode;
+  // A grandchild may hold a pipe open after the recipe is gone; do not wait
+  // on it for long.
+  await Future.wait(
+    drained,
+  ).timeout(const Duration(seconds: 2), onTimeout: () => const <void>[]);
+  return ProcessResult(proc.pid, code, '', tail.join('\n'));
+}
+
 /// Resolves a target sysroot directory (e.g. an Alpine apk musl sysroot),
 /// injected so the build phase can pass `EMB_SYSROOT_DIR` to the recipe.
 typedef SysrootResolver = Future<Directory> Function({required String arch});
@@ -79,9 +133,18 @@ class EngineBuilder {
     required File buildScript,
     EngineProcessRunner? runProcess,
     SysrootResolver? alpineSysroot,
+    void Function(String line)? onOutput,
   }) : _store = store,
        _script = buildScript,
-       _run = runProcess ?? _defaultRunner,
+       _run =
+           runProcess ??
+           ((exe, args, {workingDirectory, environment}) => runEngineRecipe(
+             exe,
+             args,
+             workingDirectory: workingDirectory,
+             environment: environment,
+             onLine: onOutput,
+           )),
        _alpineSysroot = alpineSysroot;
 
   final Store _store;
@@ -122,18 +185,6 @@ class EngineBuilder {
       profile.libc == Libc.glibc &&
       profile.sysrootId == null &&
       profile.compilerId == ToolchainProfile.engineClang;
-
-  static Future<ProcessResult> _defaultRunner(
-    String exe,
-    List<String> args, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => Process.run(
-    exe,
-    args,
-    workingDirectory: workingDirectory,
-    environment: environment,
-  );
 
   /// Build (or reuse a cached) engine SDK for [commit]/[arch]/[mode] under
   /// [profile]. An online build runs the fetch phase first when the store has
@@ -374,7 +425,7 @@ class EngineBuilder {
         'build-engine.sh needs $recipeShell on PATH',
   );
 
-  /// The recipe's last word on stderr, which is where it says why it stopped.
+  /// The recipe's last line of output, which is where it says why it stopped.
   static String _lastLine(Object? stderr) {
     final lines = '$stderr'.trim().split('\n');
     final last = lines.isEmpty ? '' : lines.last.trim();
