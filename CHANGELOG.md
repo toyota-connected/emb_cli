@@ -1,8 +1,45 @@
-# Unreleased
+# 0.9.0
 
-New entries go here, not under the heading below. The pubspec reads
-`0.9.0-dev`, and nobody can tell whether work recorded under a published
-version shipped.
+Released from `main`. The headline is that `emb engine --build-engine` works
+end to end: from a clean cache, from an installed emb, where `/bin/sh` is not
+bash, for a Flutter 3.52 engine, and with the result found by `emb bundle` and
+`emb build`. The container path, which a host that is not Linux x86_64 takes
+for an engine build or a bundle, was run for real and repaired, and CI now
+runs it. `emb cross --build` no longer hands back a stale binary for one
+backend after another was rebuilt. Upgrading from 0.8.x needs the notes
+below.
+
+## Upgrading
+
+**The first `emb cross --build` rebuilds each backend once.** The source stamp
+moved from the build root into each backend's build directory, and the old
+stamp says nothing about any one backend.
+
+**An engine built from source by 0.8.x is under its old store key.** `emb
+bundle` and `emb build` did not find it before and do not find it now. Run
+`emb engine --build-engine` for the same commit, arch and mode once: the build
+is moved to the new key, not rebuilt.
+
+**Rebuild the builder and runtime images.** Each image carries the emb it was
+built from. One built before 0.9.0 has the faults listed under Containers
+below, whatever emb starts it. Both recipes now pin `linux/amd64`, and
+building one moves the local `debian:bookworm-slim` tag to that platform.
+
+**A bundle routed into the runtime container lands under the host
+workspace,** in `<workspace>/bundle/`, where a native run puts it. It was
+written inside the container and lost. The pub cache for such a run is now in
+the emb cache, and the app's `.dart_tool/package_config.json` points there
+afterwards.
+
+**emb may run `flutter pub get` before a build.** It does so when the app's
+package config names a package directory that does not exist, on any host.
+Such a build used to fail to compile.
+
+**`EMB_OFFLINE=1` in the environment now takes effect for `emb engine`,** as
+`--offline`. A job that sets it for every step will see `--fetch-source`
+refuse, and `--build-engine` refuse when the source is not in the store.
+
+**Engine source builds.**
 
 - `emb engine --build-engine` builds a Flutter 3.52 engine again:
   `build-engine.sh` passes `--no-goma` only when the engine's `tools/gn` still
@@ -28,15 +65,6 @@ version shipped.
   prebuilt has; a build already in the store under the old key is moved the
   next time `emb engine --build-engine` runs, not rebuilt. A musl build keeps
   its own key (#400).
-- `emb cross --build --backend <name>` no longer hands back a stale binary for
-  one backend after another backend was rebuilt from changed source. The
-  source stamp was one per build root, so a rebuild of `wayland-egl` made a
-  later `--backend wayland-vulkan` run print `up-to-date (skipped)` and keep
-  the binary built from the old source. The stamp is kept in each backend's
-  build directory: a backend is skipped only when it was itself built from
-  the current source, and a backend whose build failed is rebuilt. The first
-  `--build` after upgrading rebuilds once, since the old stamp says nothing
-  about any one backend (#396).
 - An installed emb can build an engine from source. `build-engine.sh` and the
   `prepare-sdk` scripts are carried in the program, and an emb with no emb_cli
   tree beside it (a `dart install`, a release bundle) writes them out under
@@ -51,6 +79,24 @@ version shipped.
   until the end, so an hour of build showed nothing, and all of it was kept
   in memory; now only the last lines are. The reason reported for a failed
   phase is the last line of stdout or stderr, since ninja reports on stdout.
+- `EMB_OFFLINE=1` in the environment means `--offline` for `emb engine`. It
+  was ignored, and a `--build-engine` with no fetched source then started a
+  download of tens of GB.
+
+**Cross.**
+
+- `emb cross --build --backend <name>` no longer hands back a stale binary for
+  one backend after another backend was rebuilt from changed source. The
+  source stamp was one per build root, so a rebuild of `wayland-egl` made a
+  later `--backend wayland-vulkan` run print `up-to-date (skipped)` and keep
+  the binary built from the old source. The stamp is kept in each backend's
+  build directory: a backend is skipped only when it was itself built from
+  the current source, and a backend whose build failed is rebuilt. The first
+  `--build` after upgrading rebuilds once, since the old stamp says nothing
+  about any one backend (#396).
+
+**Containers.**
+
 - An engine build in the builder container works. Three things stopped it:
   - On a host that enforces SELinux (Fedora, RHEL) the inner emb could not read
     the mounted workspace and cache, and the run ended with `Permission
@@ -86,9 +132,9 @@ version shipped.
   build`. It is how the container path, or an image, is tried on such a host;
   a new `container` workflow uses it to bundle an app through the runtime
   image on every change to that path, and builds both images.
-- `EMB_OFFLINE=1` in the environment means `--offline` for `emb engine`. It
-  was ignored, and a `--build-engine` with no fetched source then started a
-  download of tens of GB.
+
+**Documentation.**
+
 - The README covers engine source builds and the container path: the options,
   the two images and the variables that select them.
 
