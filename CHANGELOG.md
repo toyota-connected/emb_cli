@@ -37,6 +37,20 @@ version shipped.
   the current source, and a backend whose build failed is rebuilt. The first
   `--build` after upgrading rebuilds once, since the old stamp says nothing
   about any one backend (#396).
+- An installed emb can build an engine from source. `build-engine.sh` and the
+  `prepare-sdk` scripts are carried in the program, and an emb with no emb_cli
+  tree beside it (a `dart install`, a release bundle) writes them out under
+  the cache directory and runs them from there; it used to stop with `engine
+  build recipe not found` unless `EMB_ENGINE_BUILD_SCRIPT` was set. A recipe
+  found on disk, in a checkout or by `EMB_ENGINE_BUILD_SCRIPT`, still wins.
+  After editing a script in `tool/engine`, run
+  `dart run tool/gen_engine_recipe.dart`; a test fails when the two differ.
+- `emb engine --build-engine` and `--fetch-source` show what the recipe is
+  doing while it runs: every line at `-v`, and otherwise the step's label
+  follows the latest line, such as ninja's edge count. The output was held
+  until the end, so an hour of build showed nothing, and all of it was kept
+  in memory; now only the last lines are. The reason reported for a failed
+  phase is the last line of stdout or stderr, since ninja reports on stdout.
 
 # 0.8.0
 

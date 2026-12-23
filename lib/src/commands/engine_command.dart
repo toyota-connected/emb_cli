@@ -14,8 +14,10 @@ import 'package:emb_cli/src/exec/container_reentry.dart';
 import 'package:emb_cli/src/exec/exec_env.dart';
 import 'package:emb_cli/src/host/host_info.dart';
 import 'package:emb_cli/src/step_reporter.dart';
+import 'package:emb_cli/src/verbosity.dart';
 import 'package:emb_cli/src/workspace/workspace.dart';
 import 'package:mason_logger/mason_logger.dart';
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 /// {@template engine_command}
@@ -318,7 +320,11 @@ class EngineCommand extends Command<int> {
       );
     }
 
-    final build = _engineBuild ?? (await _defaultBuilder()).build;
+    final build =
+        _engineBuild ??
+        (await _defaultBuilder(
+          onOutput: recipeOutputSink(step, 'Engine $mode'),
+        )).build;
     final result = await build(
       commit: commit,
       arch: arch,
@@ -386,7 +392,11 @@ class EngineCommand extends Command<int> {
         fetchOnly: true,
       );
     }
-    final fetch = _engineSourceFetch ?? (await _defaultBuilder()).fetch;
+    final fetch =
+        _engineSourceFetch ??
+        (await _defaultBuilder(
+          onOutput: recipeOutputSink(step, 'Engine source'),
+        )).fetch;
     final result = await fetch(
       commit: commit,
       arch: arch,
@@ -478,9 +488,44 @@ class EngineCommand extends Command<int> {
     return false;
   }
 
-  Future<EngineBuilder> _defaultBuilder() async => EngineBuilder(
+  Future<EngineBuilder> _defaultBuilder({
+    void Function(String line)? onOutput,
+  }) async => EngineBuilder(
     store: Store(ensureCacheDir()),
     buildScript: await resolveEngineBuildScript(),
+    onOutput: onOutput,
+  );
+
+  /// Where the recipe's output goes while it runs. At `-v` every line is
+  /// printed. Otherwise the step's label follows it: the latest line, cut to
+  /// fit and changed at most once in [every], so that an hour of fetch or
+  /// build shows that it is moving and where it is.
+  @visibleForTesting
+  void Function(String line) recipeOutputSink(
+    StepHandle step,
+    String what, {
+    Verbosity? verbosity,
+    Duration every = const Duration(seconds: 1),
+    DateTime Function() now = DateTime.now,
+  }) {
+    if ((verbosity ?? embVerbosity).streamsChildOutput) {
+      return (line) => _logger.info('  $line');
+    }
+    DateTime? last;
+    return (line) {
+      final text = line.replaceAll(_controlChars, '').trim();
+      if (text.isEmpty) return;
+      final t = now();
+      if (last != null && t.difference(last!) < every) return;
+      last = t;
+      step.update(
+        '$what: ${text.length > 64 ? "${text.substring(0, 64)}…" : text}',
+      );
+    };
+  }
+
+  static final _controlChars = RegExp(
+    r'\x1B\[[0-9;?]*[ -/]*[@-~]|[\x00-\x1F\x7F]',
   );
 
   String _containerTool() =>
