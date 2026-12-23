@@ -1,0 +1,127 @@
+name: container
+
+# The container path: what a host that is not Linux x86_64 takes for an engine
+# build, an AOT image or a bundle. Unit tests cover the arguments emb gives the
+# container tool. Nothing else builds the two images or runs emb through one,
+# and that is where the path broke: images of the wrong platform, a source
+# fetch that left an unusable checkout, bundles written inside the container.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/container.yaml"
+      - "tool/engine/**"
+      - "lib/src/exec/**"
+      - "lib/src/aot/**"
+      - "lib/src/bundle/**"
+      - "lib/src/commands/aot_command.dart"
+      - "lib/src/commands/build_command.dart"
+      - "lib/src/commands/bundle_command.dart"
+      - "lib/src/commands/engine_command.dart"
+      - "pubspec.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/container.yaml"
+      - "tool/engine/**"
+      - "lib/src/exec/**"
+      - "lib/src/aot/**"
+      - "lib/src/bundle/**"
+      - "lib/src/commands/aot_command.dart"
+      - "lib/src/commands/build_command.dart"
+      - "lib/src/commands/bundle_command.dart"
+      - "lib/src/commands/engine_command.dart"
+      - "pubspec.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The images clone emb, so they are built from the commit under test: the
+  # head of the pull request, which may be in a fork, or the pushed branch.
+  EMB_REPO: ${{ github.server_url }}/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
+  EMB_REF: ${{ github.head_ref || github.ref_name }}
+
+jobs:
+  # A bundle built through the runtime image, on Docker Engine. The runner is
+  # Linux x86_64 and would build natively: EMB_FORCE_CONTAINER routes it.
+  runtime:
+    name: bundle through the runtime image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EMB_FORCE_CONTAINER: "1"
+      EMB_RUNTIME_IMAGE: emb-engine-runtime:ci
+      EMB_CACHE_DIR: ${{ github.workspace }}/.embcache
+      WS: ${{ github.workspace }}/.ws
+      APP: examples/cross/app-bundle/app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1.9.0
+        with:
+          sdk: "stable"
+      - name: 🔧 Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsystemd-dev cmake ninja-build
+      - run: dart pub get
+      - name: 🐳 Build the runtime image
+        run: |
+          docker build -f tool/engine/Dockerfile.runtime \
+            --build-arg "EMB_REPO=$EMB_REPO" --build-arg "EMB_REF=$EMB_REF" \
+            --build-arg FLUTTER_VERSION=3.47.9 -t "$EMB_RUNTIME_IMAGE" .
+          test "$(docker image inspect -f '{{.Architecture}}' "$EMB_RUNTIME_IMAGE")" = amd64
+      # No --output: the default is under the workspace, which is the case
+      # that was written inside the container and lost.
+      - name: 📦 Bundle, default output
+        run: |
+          mkdir -p "$WS"
+          dart run emb_cli:emb bundle --app-path "$APP" -w "$WS" \
+            --mode release --build --no-obfuscate | tee bundle.log
+          grep -q "Routing through container (EMB_FORCE_CONTAINER is set)" bundle.log || {
+            echo "::error::the bundle was not routed through the container"; exit 1; }
+          out=$(ls -d "$WS"/bundle/app-release-*)
+          for f in lib/libapp.so lib/libflutter_engine.so data/icudtl.dat; do
+            test -s "$out/$f" || { echo "::error::$f is not in $out"; exit 1; }
+          done
+      # Again, into a directory that does not exist yet, with the package
+      # config the first container left in the app.
+      - name: 📦 Bundle again, new output directory
+        run: |
+          dart run emb_cli:emb bundle --app-path "$APP" -w "$WS" \
+            --mode release --build --no-obfuscate -o "$PWD/out/not/yet/bun"
+          test -s out/not/yet/bun/lib/libapp.so || {
+            echo "::error::no bundle in the new output directory"; exit 1; }
+      # Not an assertion: Docker Engine runs the container as root, so on Linux
+      # what it writes is root's. Shown so a change in that is seen.
+      - name: 🔎 Who owns what the container wrote
+        if: always()
+        run: |
+          for d in "$WS/bundle" out "$APP/.dart_tool" "$EMB_CACHE_DIR"; do
+            [ -e "$d" ] && stat -c '%U:%G %n' "$d" || true
+          done
+
+  # The builder image builds, for the right platform, with an emb that runs.
+  # A source fetch is tens of GB and an engine build an hour: not run here.
+  builder:
+    name: builder image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: 🐳 Build the builder image
+        run: |
+          docker build -f tool/engine/Dockerfile.builder \
+            --build-arg "EMB_REPO=$EMB_REPO" --build-arg "EMB_REF=$EMB_REF" \
+            -t emb-engine-builder:ci .
+          test "$(docker image inspect -f '{{.Architecture}}' emb-engine-builder:ci)" = amd64
+      - name: ✅ emb and the recipe's tools run in it
+        run: |
+          docker run --rm emb-engine-builder:ci sh -c \
+            'emb --version && emb engine --help >/dev/null && bash --version | head -1 && git --version && python3 --version'

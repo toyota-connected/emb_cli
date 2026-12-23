@@ -586,6 +586,65 @@ emb engine --arch arm64 --mode release --mode profile
 emb engine --arch riscv64 --check       # is a prebuilt available?
 ```
 
+#### Building the engine from source
+
+When no prebuilt is published for a commit and arch, `--build-engine` builds
+one and adopts it into the shared store, where `emb bundle` and `emb build`
+find it.
+
+| Option | Description |
+|---|---|
+| `--build-engine` | Build from source when no prebuilt is published. Fetches the source first if it is not in the store. Slow. |
+| `--fetch-source` | Fetch the source for the commit into the store and stop (tens of GB). |
+| `--offline` | Build from the fetched source with the network denied. `EMB_OFFLINE=1` in the environment means the same. |
+| `--offline-strict` | As `--offline`, inside a network namespace; refused when that isolation is not available. |
+| `--libc <glibc\|musl>`, `--sysroot-id <id>` | Target C library, and the sysroot flavor for musl. |
+| `--no-verify-abi` | Skip the ABI check of the built `libflutter_engine.so`. |
+
+```sh
+emb engine --arch arm64 --fetch-source             # once, with a network
+emb engine --arch arm64 --build-engine --offline   # later, without one
+```
+
+`EMB_JOBS=<n>` limits the build's parallel jobs.
+
+#### On a host that is not Linux x86_64
+
+The engine's compiler and `gen_snapshot` are Linux x86_64 programs. On any
+other host (macOS, Windows, arm64 Linux) emb runs the work in a container and
+starts itself again inside it; the workspace, the app and the emb cache are
+mounted at their host paths, so results land where a native run puts them.
+
+| Command | Image | Recipe |
+|---|---|---|
+| `emb engine --build-engine`, `--fetch-source` | `EMB_ENGINE_BUILDER_IMAGE` | `tool/engine/Dockerfile.builder` |
+| `emb aot`, `emb bundle`, `emb build` | `EMB_RUNTIME_IMAGE` | `tool/engine/Dockerfile.runtime` |
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EMB_CONTAINER_TOOL` | `docker` | The container program; `podman` works. |
+| `EMB_ENGINE_BUILDER_IMAGE` | `ghcr.io/meta-flutter/emb-engine-builder:latest` | Image for engine source builds. |
+| `EMB_RUNTIME_IMAGE` | `ghcr.io/meta-flutter/emb-engine-runtime:latest` | Image for AOT and bundles. |
+| `EMB_FORCE_CONTAINER` | unset | `1` routes a Linux x86_64 host through the container too, to try the path or an image. |
+
+`--exec-native` on any of these commands runs it on the host as it is.
+
+Each image carries emb itself, built from this repository at `EMB_REF`, so an
+image is as old as the emb it was built from. To build your own:
+
+```sh
+docker build -f tool/engine/Dockerfile.runtime \
+  --build-arg FLUTTER_VERSION=3.50.2 -t emb-engine-runtime .
+EMB_RUNTIME_IMAGE=emb-engine-runtime emb bundle --app-path ./app --arch arm64 --build
+```
+
+Both recipes pin `linux/amd64`. Building one moves the local
+`debian:bookworm-slim` tag to that platform.
+
+With rootless podman the files a run writes belong to you. With Docker Engine
+on Linux the container runs as root, and the bundle, the app's `.dart_tool`
+and what it adds to the cache belong to root.
+
 ---
 
 ### `emb aot`

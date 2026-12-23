@@ -176,7 +176,14 @@ class EngineCommand extends Command<int> {
     final buildEngine = args['build-engine'] as bool;
     final verifyAbi = !(args['no-verify-abi'] as bool);
     final strict = args['offline-strict'] as bool;
-    final offline = (args['offline'] as bool) || strict;
+    // EMB_OFFLINE is what emb hands the build recipe for an offline build. Set
+    // by the user it used to be ignored, and a build with no source closure
+    // then started a download of tens of GB. It means --offline.
+    final envOffline = envFlagIsOn(Platform.environment['EMB_OFFLINE']);
+    if (envOffline && !(args['offline'] as bool) && !strict) {
+      _logger.info('EMB_OFFLINE is set: building offline (as --offline).');
+    }
+    final offline = (args['offline'] as bool) || strict || envOffline;
     final libc = Libc.fromToken(args['libc'] as String);
     final sysrootId = args['sysroot-id'] as String?;
     final profile = (libc == Libc.glibc && sysrootId == null)
@@ -197,7 +204,11 @@ class EngineCommand extends Command<int> {
 
     if (args['fetch-source'] as bool) {
       if (offline) {
-        _logger.err('--fetch-source needs the network; drop --offline.');
+        _logger.err(
+          envOffline
+              ? '--fetch-source needs the network; unset EMB_OFFLINE.'
+              : '--fetch-source needs the network; drop --offline.',
+        );
         return ExitCode.usage.code;
       }
       final step = StepReporter(_logger).start('Engine source $commit');
