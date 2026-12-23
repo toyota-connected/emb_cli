@@ -28,6 +28,15 @@ version shipped.
   prebuilt has; a build already in the store under the old key is moved the
   next time `emb engine --build-engine` runs, not rebuilt. A musl build keeps
   its own key (#400).
+- `emb cross --build --backend <name>` no longer hands back a stale binary for
+  one backend after another backend was rebuilt from changed source. The
+  source stamp was one per build root, so a rebuild of `wayland-egl` made a
+  later `--backend wayland-vulkan` run print `up-to-date (skipped)` and keep
+  the binary built from the old source. The stamp is kept in each backend's
+  build directory: a backend is skipped only when it was itself built from
+  the current source, and a backend whose build failed is rebuilt. The first
+  `--build` after upgrading rebuilds once, since the old stamp says nothing
+  about any one backend (#396).
 
 # 0.8.0
 

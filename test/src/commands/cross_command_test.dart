@@ -1387,12 +1387,12 @@ void main() {
       // Pre-seed stamp so _buildEmbedder's skipIfBuilt path exits early
       // without running a real cmake/ninja build.
       final fingerprint = await sourceFingerprint(pkg);
-      File(
-        p.join(buildRoot.path, '.emb-source-stamp'),
-      ).writeAsStringSync(fingerprint);
 
       // Fake ELF binary (with execute bit) so _artifactFor returns it.
       final buildDir = Directory(p.join(buildRoot.path, 'build'))..createSync();
+      File(
+        p.join(buildDir.path, sourceStampName),
+      ).writeAsStringSync(fingerprint);
       final bin = File(p.join(buildDir.path, 'embedder'))
         ..writeAsBytesSync(_fakeExecutable);
       await Process.run('chmod', ['+x', bin.path]);
@@ -1447,10 +1447,10 @@ void main() {
         'cross-build-$triple-${buildKey(target)}-${projectKey(pkg.path)}',
       ),
     )..createSync(recursive: true);
-    File(
-      p.join(buildRoot.path, '.emb-source-stamp'),
-    ).writeAsStringSync(await sourceFingerprint(pkg));
     final buildDir = Directory(p.join(buildRoot.path, 'build'))..createSync();
+    File(
+      p.join(buildDir.path, sourceStampName),
+    ).writeAsStringSync(await sourceFingerprint(pkg));
     final bin = File(p.join(buildDir.path, 'embedder'))
       ..writeAsBytesSync(_fakeExecutable);
     await Process.run('chmod', ['+x', bin.path]);
@@ -1691,6 +1691,187 @@ void main() {
       expect(before, isNot(after));
     });
   });
+  // One stamp for the whole build root let a rebuild of one backend vouch for
+  // the others, whose old binaries then came back as "up-to-date".
+  group('--build keeps a source stamp per backend', () {
+    const manifest =
+        'id: twoback\ntype: app\ncross:\n  provider: arm-gnu\n'
+        '  toolchain_version: 12.3.rel1\n  image_url: https://x/y.img.xz\n'
+        '  package:\n    bin: homescreen\n'
+        '  backends:\n'
+        '    egl: { BACKEND: egl }\n'
+        '    vulkan: { BACKEND: vulkan }\n';
+
+    late Directory pkg;
+    late Directory ws;
+    late File source;
+
+    /// The build directories each run compiled, in order.
+    late List<List<String>> compiled;
+    late bool failVulkan;
+
+    /// A cmake that "links" `homescreen` from the source file as it stands, so
+    /// a binary says which source it was built from.
+    Future<RunResult> fakeCmake(
+      String exe,
+      List<String> args, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+      bool includeParentEnvironment = true,
+      bool runInShell = false,
+      ProcessOutputMode output = ProcessOutputMode.capture,
+      String? label,
+    }) async {
+      if (p.basename(exe) == 'cmake' && args.first == '--build') {
+        final dir = args[1];
+        compiled.last.add(p.basename(dir));
+        if (failVulkan && dir.endsWith('build-vulkan')) {
+          return const RunResult(1, '', 'link failed');
+        }
+        final bin = File(p.join(dir, 'homescreen'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([
+            ..._fakeExecutable,
+            ...utf8.encode(source.readAsStringSync()),
+          ]);
+        await Process.run('chmod', ['+x', bin.path]);
+      }
+      return const RunResult(0, '', '');
+    }
+
+    late _CaptureLogger logger;
+
+    Future<int?> build(List<String> backends) {
+      compiled.add([]);
+      logger = _CaptureLogger();
+      final runner = CommandRunner<int>('emb', 'test')
+        ..addCommand(
+          CrossCommand(logger: logger, host: _host, processRunner: fakeCmake),
+        );
+      return runner.run([
+        'cross',
+        '--build',
+        '--target',
+        'local',
+        for (final b in backends) ...['--backend', b],
+        '-w',
+        ws.path,
+        pkg.path,
+      ]);
+    }
+
+    String builtFrom(String backend) {
+      final root = Directory(p.join(ws.path, '.config', 'flutter_workspace'))
+          .listSync()
+          .whereType<Directory>()
+          .singleWhere((d) => p.basename(d.path).startsWith('cross-build-'));
+      final bytes = File(
+        p.join(root.path, 'build-$backend', 'homescreen'),
+      ).readAsBytesSync();
+      return utf8.decode(bytes.sublist(_fakeExecutable.length));
+    }
+
+    bool skipped() => logger.buffer.toString().contains('up-to-date (skipped)');
+
+    setUp(() {
+      pkg = pkgWith('twoback', manifest);
+      File(
+        p.join(pkg.path, 'CMakeLists.txt'),
+      ).writeAsStringSync('project(twoback)\n');
+      source = File(p.join(pkg.path, 'main.cc'))..writeAsStringSync('v1');
+      ws = Directory(p.join(tmp.path, 'ws2b'))..createSync();
+      compiled = [];
+      failVulkan = false;
+    });
+
+    test('a backend is rebuilt after another backend was rebuilt from changed '
+        'source', () async {
+      expect(await build(['egl']), ExitCode.success.code);
+      expect(await build(['vulkan']), ExitCode.success.code);
+      expect(compiled, [
+        ['build-egl'],
+        ['build-vulkan'],
+      ]);
+
+      source.writeAsStringSync('v2');
+      expect(await build(['egl']), ExitCode.success.code);
+      expect(builtFrom('egl'), 'v2');
+      expect(builtFrom('vulkan'), 'v1');
+
+      // The bug: this run printed "up-to-date (skipped)" and left v1.
+      expect(await build(['vulkan']), ExitCode.success.code);
+      expect(skipped(), isFalse);
+      expect(compiled.last, ['build-vulkan']);
+      expect(builtFrom('vulkan'), 'v2');
+    });
+
+    test(
+      'an unchanged source is still skipped, per backend and together',
+      () async {
+        expect(await build(['egl']), ExitCode.success.code);
+        expect(await build(['vulkan']), ExitCode.success.code);
+
+        for (final sel in [
+          ['egl'],
+          ['vulkan'],
+          ['egl', 'vulkan'],
+        ]) {
+          expect(await build(sel), ExitCode.success.code);
+          expect(skipped(), isTrue, reason: '$sel');
+          expect(compiled.last, isEmpty, reason: '$sel');
+        }
+      },
+    );
+
+    test('both selected with one of them stale is not skipped', () async {
+      expect(await build(['egl', 'vulkan']), ExitCode.success.code);
+      source.writeAsStringSync('v2');
+      expect(await build(['egl']), ExitCode.success.code);
+
+      expect(await build(['egl', 'vulkan']), ExitCode.success.code);
+      expect(skipped(), isFalse);
+      expect(compiled.last, contains('build-vulkan'));
+      expect(builtFrom('vulkan'), 'v2');
+    });
+
+    test('a failed backend is not taken for current on the next run', () async {
+      expect(await build(['egl', 'vulkan']), ExitCode.success.code);
+      source.writeAsStringSync('v2');
+
+      failVulkan = true;
+      expect(await build(['egl', 'vulkan']), isNot(ExitCode.success.code));
+      expect(builtFrom('vulkan'), 'v1');
+
+      failVulkan = false;
+      expect(await build(['vulkan']), ExitCode.success.code);
+      expect(skipped(), isFalse);
+      expect(builtFrom('vulkan'), 'v2');
+      // egl was built from v2 by the run that failed on vulkan, and stays so.
+      expect(await build(['egl']), ExitCode.success.code);
+      expect(skipped(), isTrue);
+    });
+
+    test(
+      'the one stamp per build root of an older emb is not trusted',
+      () async {
+        expect(await build(['egl']), ExitCode.success.code);
+        final root = Directory(p.join(ws.path, '.config', 'flutter_workspace'))
+            .listSync()
+            .whereType<Directory>()
+            .singleWhere((d) => p.basename(d.path).startsWith('cross-build-'));
+        // As an older emb left it: a root stamp, none in the build directory.
+        final own = File(p.join(root.path, 'build-egl', sourceStampName));
+        final legacy = File(p.join(root.path, sourceStampName));
+        own.renameSync(legacy.path);
+
+        expect(await build(['egl']), ExitCode.success.code);
+        expect(skipped(), isFalse);
+        expect(own.existsSync(), isTrue);
+        expect(legacy.existsSync(), isFalse);
+      },
+    );
+  });
+
   group('--deploy/--run without --build', () {
     // A native (--target local) manifest resolves without downloading a
     // toolchain, which is what lets these drive the real command.
@@ -1806,9 +1987,9 @@ void main() {
         ..createSync(recursive: true);
       File(p.join(runnable.path, 'homescreen')).writeAsStringSync('elf');
       // A stamp that cannot match any fingerprint of the source tree.
-      File(
-        p.join(root.path, '.emb-source-stamp'),
-      ).writeAsStringSync('stale-fingerprint');
+      File(p.join(root.path, 'build', sourceStampName))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('stale-fingerprint');
 
       final logger = _CaptureLogger();
       final runner = CommandRunner<int>('emb', 'test')
