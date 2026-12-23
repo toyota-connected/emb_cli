@@ -71,6 +71,14 @@ fetch_phase() {
     git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
   fi
   export PATH="$out/depot_tools:$PATH"
+  # Bootstrap this checkout of depot_tools (its python3 and cipd clients) now,
+  # while there is a network. gclient does it as a side effect of updating
+  # itself, and so not at all under DEPOT_TOOLS_UPDATE=0, which the builder
+  # image sets: the sync then ran on the system python3, and the build phase
+  # stopped at the first depot_tools wrapper (ninja) with "python3_bin_reldir.txt
+  # not found". ensure_bootstrap does not update the checkout.
+  log "bootstrapping depot_tools"
+  "$out/depot_tools/ensure_bootstrap"
   # Pin to the flutter monorepo; download only the linux target deps.
   gclient config --spec \
     'solutions=[{"managed":False,"name":".","url":"https://github.com/flutter/flutter.git","custom_deps":{},"custom_vars":{"download_android_deps":False,"download_windows_deps":False,"download_linux_deps":True},"deps_file":"DEPS","safesync_url":""}]'
