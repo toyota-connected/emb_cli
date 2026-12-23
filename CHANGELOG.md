@@ -51,6 +51,20 @@ version shipped.
   until the end, so an hour of build showed nothing, and all of it was kept
   in memory; now only the last lines are. The reason reported for a failed
   phase is the last line of stdout or stderr, since ninja reports on stdout.
+- An engine build in the builder container works. Three things stopped it:
+  - On a host that enforces SELinux (Fedora, RHEL) the inner emb could not read
+    the mounted workspace and cache, and the run ended with `Permission
+    denied` and `container build failed (exit 70)`. On such a host the
+    container now runs with `--security-opt label=disable`. The directories
+    are not relabeled.
+  - `Dockerfile.builder` and `Dockerfile.runtime` took the host's platform, so
+    an arm64 host built an arm64 image that cannot run the engine's x86_64
+    tools. Both are pinned to `linux/amd64`.
+  - The builder image sets `DEPOT_TOOLS_UPDATE=0`, under which gclient never
+    bootstrapped the depot_tools the fetch phase clones. The fetch succeeded
+    and the build then stopped at ninja, which asked for depot_tools to be
+    initialized. The fetch phase of `build-engine.sh` runs depot_tools'
+    `ensure_bootstrap` itself.
 
 # 0.8.0
 

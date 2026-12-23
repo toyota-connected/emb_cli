@@ -79,6 +79,80 @@ void main() {
     },
   );
 
+  group('SELinux', () {
+    List<String> runtime(List<String> argv) =>
+        argv.takeWhile((a) => a != 'img').toList();
+
+    test('no label option by default', () {
+      final argv = ContainerLauncher.argv(
+        image: 'img',
+        embArgs: const ['engine'],
+        mounts: const [Mount('/cache')],
+      );
+      expect(argv, isNot(contains('--security-opt')));
+    });
+
+    // A plain -v keeps the host label, which a confined container may not
+    // read: "Permission denied" on the first file in the cache.
+    test('labeling is off for a container with mounts, before the image', () {
+      final argv = ContainerLauncher.argv(
+        image: 'img',
+        embArgs: const ['engine'],
+        mounts: const [Mount('/cache')],
+        selinuxNoLabel: true,
+      );
+      final r = runtime(argv);
+      final at = r.indexOf('--security-opt');
+      expect(at, greaterThan(0));
+      expect(r[at + 1], 'label=disable');
+      // No :z, which would relabel the host directory for good.
+      expect(argv, contains('/cache:/cache'));
+    });
+
+    test('nothing mounted, nothing to unlabel', () {
+      final argv = ContainerLauncher.argv(
+        image: 'img',
+        embArgs: const ['engine'],
+        selinuxNoLabel: true,
+      );
+      expect(argv, isNot(contains('--security-opt')));
+    });
+
+    test('run passes the setting of the launcher on', () async {
+      for (final enforcing in [true, false]) {
+        late List<String> seen;
+        final launcher = ContainerLauncher(
+          run: (exe, args) async {
+            seen = args;
+            return ProcessResult(0, 0, '', '');
+          },
+          selinuxEnforcing: enforcing,
+        );
+        await launcher.run(
+          image: 'img',
+          embArgs: const ['engine'],
+          mounts: const [Mount('/cache')],
+        );
+        expect(seen.contains('label=disable'), enforcing);
+      }
+    });
+
+    test('hostSelinuxEnforcing reads the kernel file', () {
+      final tmp = Directory.systemTemp.createTempSync('emb-selinux-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final f = File('${tmp.path}/enforce');
+      expect(hostSelinuxEnforcing(enforceFile: f), isFalse, reason: 'absent');
+      f.writeAsStringSync('1');
+      expect(hostSelinuxEnforcing(enforceFile: f), isTrue);
+      f.writeAsStringSync('0');
+      expect(
+        hostSelinuxEnforcing(enforceFile: f),
+        isFalse,
+        reason: 'permissive',
+      );
+    });
+  });
+
   group('-i / -t', () {
     List<String> flags(List<String> argv) => [
       for (final a in argv.takeWhile((a) => a != 'img'))

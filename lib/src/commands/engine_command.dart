@@ -442,7 +442,12 @@ class EngineCommand extends Command<int> {
     final cache = ensureCacheDir();
     final tool = _containerTool();
     final auth = ContainerReentry.containerAuthContext(tool: tool);
-    final launcher = _containerLauncher ?? ContainerLauncher(tool: tool);
+    final launcher =
+        _containerLauncher ??
+        ContainerLauncher(
+          tool: tool,
+          selinuxEnforcing: hostSelinuxEnforcing(),
+        );
     final int code;
     try {
       code = await launcher.run(

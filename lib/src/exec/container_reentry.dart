@@ -66,7 +66,12 @@ class ContainerReentry {
     if (env is! ContainerExec) return null;
     onRouting?.call('Routing through container (${env.reason}): ${env.image}');
     final auth = containerAuthContext(tool: _tool);
-    final launcher = _launcher ?? ContainerLauncher(tool: _tool);
+    final launcher =
+        _launcher ??
+        ContainerLauncher(
+          tool: _tool,
+          selinuxEnforcing: hostSelinuxEnforcing(),
+        );
     final int code;
     try {
       code = await launcher.run(
