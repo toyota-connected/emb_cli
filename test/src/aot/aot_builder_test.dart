@@ -1124,4 +1124,65 @@ void main() {
     ).build(appPath: app.path);
     expect(result.success, isFalse);
   });
+
+  // Flutter re-resolves only a config older than the pubspec. One written on
+  // another machine, or in a container that is gone, is newer and wrong.
+  group('packageConfigIsStale', () {
+    late Directory tmp;
+    setUp(() => tmp = Directory.systemTemp.createTempSync('emb-pkgcfg-'));
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    String config(List<String> rootUris) {
+      final dir = Directory(p.join(tmp.path, 'app', '.dart_tool'))
+        ..createSync(recursive: true);
+      final packages = [
+        for (final (i, u) in rootUris.indexed)
+          '{"name": "p$i", "rootUri": "$u", "packageUri": "lib/"}',
+      ].join(',');
+      return (File(
+            p.join(dir.path, 'package_config.json'),
+          )..writeAsStringSync('{"configVersion": 2, "packages": [$packages]}'))
+          .path;
+    }
+
+    test('false when every package root exists', () {
+      final dep = Directory(p.join(tmp.path, 'cache', 'dep'))
+        ..createSync(recursive: true);
+      Directory(p.join(tmp.path, 'sibling')).createSync();
+      expect(
+        AotBuilder.packageConfigIsStale(
+          // Absolute, relative to the config's directory, and the app itself.
+          config([Uri.directory(dep.path).toString(), '../../sibling', '../']),
+        ),
+        isFalse,
+      );
+    });
+
+    test('true when an absolute root is gone', () {
+      expect(
+        AotBuilder.packageConfigIsStale(
+          config(['../', 'file:///root/.pub-cache/hosted/pub.dev/gone-1.0.0']),
+        ),
+        isTrue,
+      );
+    });
+
+    test('true when a relative root is gone', () {
+      expect(
+        AotBuilder.packageConfigIsStale(config(['../../no_such_package'])),
+        isTrue,
+      );
+    });
+
+    test('false for a config that cannot be read or is not one', () {
+      expect(
+        AotBuilder.packageConfigIsStale(p.join(tmp.path, 'absent.json')),
+        isFalse,
+      );
+      final bad = File(p.join(tmp.path, 'bad.json'))..writeAsStringSync('{');
+      expect(AotBuilder.packageConfigIsStale(bad.path), isFalse);
+      final other = File(p.join(tmp.path, 'o.json'))..writeAsStringSync('[1]');
+      expect(AotBuilder.packageConfigIsStale(other.path), isFalse);
+    });
+  });
 }
