@@ -20,6 +20,11 @@ ARG EMB_REPO=https://github.com/toyota-connected/emb_cli.git
 ARG EMB_REF=main
 ARG FLUTTER_VERSION=stable
 ENV DEBIAN_FRONTEND=noninteractive
+# tar restores an archive's owners when run as root. Under a rootless runtime
+# (podman) those ids are not mapped, and Flutter's own downloads fail to unpack
+# with "Cannot change ownership". emb sets this too when it starts the
+# container; here it covers the build below and a run by hand.
+ENV TAR_OPTIONS=--no-same-owner
 
 # gen_snapshot ships its own loader, so the runtime floor is small.
 RUN apt-get update && apt-get install -y --no-install-recommends \

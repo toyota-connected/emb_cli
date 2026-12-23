@@ -49,10 +49,16 @@ class ContainerReentry {
   /// starts, so the user sees feedback immediately. [onError] is called only
   /// for the container-tool-not-found case (exit 127) and non-zero exits;
   /// container build output streams directly via inherited stdio.
+  ///
+  /// [hostWorkspace] is the host's emb workspace root. The inner emb has a
+  /// workspace of its own, the image's, and a bundle written under that is
+  /// gone with the container; given this, it writes under the host's instead
+  /// (see [hostWorkspaceEnv]). It has to be among [mounts].
   Future<int?> maybeRun({
     required List<String> embArgs,
     required List<Mount> mounts,
     String? workdir,
+    String? hostWorkspace,
     bool forceNative = false,
     void Function(String line)? onError,
     void Function(String message)? onRouting,
@@ -79,7 +85,21 @@ class ContainerReentry {
         embArgs: embArgs,
         mounts: [...mounts, ...auth.mounts],
         workdir: workdir,
-        env: {...auth.env, 'EMB_CACHE_DIR': resolveCacheDir().path},
+        env: {
+          ...auth.env,
+          'EMB_CACHE_DIR': resolveCacheDir().path,
+          // The container's own pub cache goes with the container, and the
+          // app's package config, which stays, would point into it: the next
+          // run then fails to compile. The emb cache is mounted at its host
+          // path, so packages under it resolve on every run and on the host.
+          'PUB_CACHE': storePubCacheDir(resolveCacheDir()).path,
+          // tar restores an archive's owners when run as root. Under a
+          // rootless runtime those ids are not mapped: Flutter's downloads
+          // fail to unpack, and what does unpack into the cache is owned by
+          // a sub-id the user cannot remove.
+          'TAR_OPTIONS': '--no-same-owner',
+          hostWorkspaceEnv: ?hostWorkspace,
+        },
       );
     } on ContainerToolNotFound catch (e) {
       onError?.call(
@@ -93,6 +113,20 @@ class ContainerReentry {
     }
     return code;
   }
+
+  /// Whether a run on this host is routed into the container, so a caller can
+  /// prepare the host for it (see [maybeRun]).
+  bool routes({bool forceNative = false}) =>
+      resolveExecEnv(
+            host,
+            image: _image,
+            inContainer: inContainer,
+            forceNative: forceNative,
+          )
+          is ContainerExec;
+
+  /// Names the host's emb workspace root to the inner emb.
+  static const hostWorkspaceEnv = 'EMB_HOST_WORKSPACE';
 
   /// Docker Desktop's built-in SSH agent socket, available inside the Linux
   /// VM on macOS/Windows. Bind-mounting the host's `$SSH_AUTH_SOCK` directly
