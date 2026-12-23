@@ -101,6 +101,18 @@ class Store {
     return dir..createSync(recursive: true);
   }
 
+  /// Run [body] while holding the lock of the kept (`fresh: false`)
+  /// [stagingDir] of ([kind], [key]), so that two processes do not fill the
+  /// one directory at once. The second waits for the first.
+  Future<T> withStagingLock<T>(
+    String kind,
+    String key,
+    Future<T> Function() body,
+  ) => withFileLock(
+    File(p.join(_tmpDir.path, '$kind-${contentHash([key])}.resume.lock')),
+    body,
+  );
+
   /// Whether a complete entry for ([kind], [key]) is already in the store, i.e.
   /// [ensure] would return it without calling `fetch`.
   bool has(String kind, String key) => _isComplete(kind, key);

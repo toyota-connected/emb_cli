@@ -180,8 +180,11 @@ class EngineBuilder {
         key: key,
         existingDir: _store.rootOf(kind, legacyKey),
       );
-      final emptied = _store.entryDir(kind, legacyKey);
-      if (emptied.existsSync()) emptied.deleteSync(recursive: true);
+      try {
+        _store.entryDir(kind, legacyKey).deleteSync(recursive: true);
+      } on FileSystemException {
+        // Another emb moved it first and has removed what was left.
+      }
       return EngineBuildResult(EngineBuildStatus.cached, storeRoot: root);
     }
 
@@ -311,38 +314,46 @@ class EngineBuilder {
     final missingScript = _requireScript();
     if (missingScript != null) return missingScript;
 
-    // A checkout is tens of gigabytes: it is made beside the store, and a
-    // failed one is kept so that the next run picks the sync up.
-    final out = _store.stagingDir(srcKind, commit, fresh: false);
-    final ProcessResult result;
-    try {
-      result = await _run(recipeShell, [
-        _script.path,
-        'fetch',
-        mode,
-        arch,
-        commit,
-        profile.libc.token,
-        out.path,
-      ]);
-    } on ProcessException catch (e) {
-      return _noShell(e);
-    }
-    if (result.exitCode != 0) {
-      return EngineBuildResult(
-        EngineBuildStatus.failed,
-        message:
-            'build-engine.sh (fetch) exited ${result.exitCode}'
-            '${_lastLine(result.stderr)}; the partial checkout is kept in '
-            '${out.path} and the next run resumes it',
+    // One checkout of a commit at a time: a second emb waits here, and then
+    // finds the first one's closure in the store.
+    return _store.withStagingLock(srcKind, commit, () async {
+      final landed = _store.rootOf(srcKind, commit);
+      if (landed.existsSync()) {
+        return EngineBuildResult(EngineBuildStatus.cached, storeRoot: landed);
+      }
+      // A checkout is tens of gigabytes: it is made beside the store, and a
+      // failed one is kept so that the next run picks the sync up.
+      final out = _store.stagingDir(srcKind, commit, fresh: false);
+      final ProcessResult result;
+      try {
+        result = await _run(recipeShell, [
+          _script.path,
+          'fetch',
+          mode,
+          arch,
+          commit,
+          profile.libc.token,
+          out.path,
+        ]);
+      } on ProcessException catch (e) {
+        return _noShell(e);
+      }
+      if (result.exitCode != 0) {
+        return EngineBuildResult(
+          EngineBuildStatus.failed,
+          message:
+              'build-engine.sh (fetch) exited ${result.exitCode}'
+              '${_lastLine(result.stderr)}; the partial checkout is kept in '
+              '${out.path} and the next run resumes it',
+        );
+      }
+      final root = await _store.adopt(
+        kind: srcKind,
+        key: commit,
+        existingDir: out,
       );
-    }
-    final root = await _store.adopt(
-      kind: srcKind,
-      key: commit,
-      existingDir: out,
-    );
-    return EngineBuildResult(EngineBuildStatus.built, storeRoot: root);
+      return EngineBuildResult(EngineBuildStatus.built, storeRoot: root);
+    });
   }
 
   /// Whether the host can create a rootless network namespace (the
@@ -367,7 +378,8 @@ class EngineBuilder {
   static String _lastLine(Object? stderr) {
     final lines = '$stderr'.trim().split('\n');
     final last = lines.isEmpty ? '' : lines.last.trim();
-    return last.isEmpty ? '' : ': $last';
+    if (last.isEmpty) return '';
+    return last.length > 300 ? ': ${last.substring(0, 300)}…' : ': $last';
   }
 
   EngineBuildResult? _requireScript() {
