@@ -21,6 +21,13 @@ version shipped.
   `build-engine.sh`, a bash script, with `/bin/sh`; on Debian and Ubuntu, and
   so in the builder image, that is dash, which stops at the script's first
   array. It is run with `bash` (#399).
+- `emb build` and `emb bundle` find an engine that `emb engine --build-engine`
+  built. The build was stored under `<commit>-linux-<arch>-<mode>-glibc` and
+  looked up under `<commit>-<arch>-<mode>`, so the next step still reported
+  `No published prebuilt`. A glibc build is stored under the key a fetched
+  prebuilt has; a build already in the store under the old key is moved the
+  next time `emb engine --build-engine` runs, not rebuilt. A musl build keeps
+  its own key (#400).
 
 # 0.8.0
 

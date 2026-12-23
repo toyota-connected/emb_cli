@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:emb_cli/src/cache/store.dart';
 import 'package:emb_cli/src/cross/offline_enforcement.dart' show netnsWrap;
+import 'package:emb_cli/src/engine/engine_artifacts.dart';
 import 'package:emb_cli/src/engine/engine_toolchain.dart';
 
 /// Outcome of an engine source build.
@@ -65,7 +66,7 @@ typedef SysrootResolver = Future<Directory> Function({required String arch});
 
 /// Builds a Flutter engine SDK from source when no prebuilt is published, then
 /// adopts the result into the shared store so it is a drop-in for a fetched
-/// artifact (same `kind:'engine'` key).
+/// artifact (same `kind:'engine'` key; see [storeKeyFor]).
 ///
 /// The heavy orchestration (gclient sync + hooks → gn → ninja → prepare-sdk) is
 /// delegated to a shared `build-engine.sh` (design decision D1) driven by
@@ -97,6 +98,30 @@ class EngineBuilder {
   /// script (arrays, `pipefail`); `/bin/sh` is bash on some distributions and
   /// dash on Debian and Ubuntu, where it stops at the first array.
   static const String recipeShell = 'bash';
+
+  /// The store key a build of [commit]/[arch]/[mode] under [profile] is kept
+  /// under.
+  ///
+  /// The native Linux/glibc profile is what the published prebuilts are, so
+  /// its build takes the key a fetched prebuilt has
+  /// ([EngineArtifacts.engineKey]): `emb build`, `emb bundle` and a later
+  /// `emb engine` look an engine up by that key and nothing else. Any other
+  /// profile (a musl sysroot, another compiler) is a different artifact, has
+  /// no prebuilt to stand in for, and keeps [ToolchainProfile.storeKey].
+  static String storeKeyFor({
+    required ToolchainProfile profile,
+    required String commit,
+    required String arch,
+    required String mode,
+  }) => _isPrebuiltProfile(profile)
+      ? EngineArtifacts.engineKey(mode, arch, commit)
+      : profile.storeKey(commit: commit, arch: arch, mode: mode);
+
+  static bool _isPrebuiltProfile(ToolchainProfile profile) =>
+      profile.os == TargetOs.linux &&
+      profile.libc == Libc.glibc &&
+      profile.sysrootId == null &&
+      profile.compilerId == ToolchainProfile.engineClang;
 
   static Future<ProcessResult> _defaultRunner(
     String exe,
@@ -133,12 +158,31 @@ class EngineBuilder {
     }
 
     final wantOffline = offline || strict;
-    final key = profile.storeKey(commit: commit, arch: arch, mode: mode);
+    final key = storeKeyFor(
+      profile: profile,
+      commit: commit,
+      arch: arch,
+      mode: mode,
+    );
 
     // Cache hit → the drop-in is already in the shared store.
     final cachedRoot = _store.rootOf(kind, key);
     if (cachedRoot.existsSync()) {
       return EngineBuildResult(EngineBuildStatus.cached, storeRoot: cachedRoot);
+    }
+
+    // A build made before the key was the prebuilt's sits under the profile
+    // key, where nothing reads it. Move it over: rebuilding takes hours.
+    final legacyKey = profile.storeKey(commit: commit, arch: arch, mode: mode);
+    if (legacyKey != key && _store.has(kind, legacyKey)) {
+      final root = await _store.adopt(
+        kind: kind,
+        key: key,
+        existingDir: _store.rootOf(kind, legacyKey),
+      );
+      final emptied = _store.entryDir(kind, legacyKey);
+      if (emptied.existsSync()) emptied.deleteSync(recursive: true);
+      return EngineBuildResult(EngineBuildStatus.cached, storeRoot: root);
     }
 
     // An offline build must build from a previously fetched closure.
@@ -238,8 +282,9 @@ class EngineBuilder {
       );
     }
 
-    // Adopt the built tree under the same key a fetch would use, making it
-    // indistinguishable from a prebuilt (shareable via cache push/export).
+    // Adopt the built tree under the key a fetch would use (storeKeyFor), so
+    // the consumers find it as they find a prebuilt. They look the files up by
+    // name, so the flatter `engine-sdk/` layout of a build serves them too.
     final root = await _store.adopt(kind: kind, key: key, existingDir: built);
     return EngineBuildResult(EngineBuildStatus.built, storeRoot: root);
   }

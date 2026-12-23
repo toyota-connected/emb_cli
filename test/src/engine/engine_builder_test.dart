@@ -1,10 +1,51 @@
 import 'dart:io';
 
+import 'package:emb_cli/src/cache/cas.dart';
 import 'package:emb_cli/src/cache/store.dart';
+import 'package:emb_cli/src/engine/engine_artifacts.dart';
 import 'package:emb_cli/src/engine/engine_builder.dart';
 import 'package:emb_cli/src/engine/engine_toolchain.dart';
+import 'package:emb_cli/src/workspace/workspace.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+/// A [Cas] with nothing published: any download is a failure, as it is for an
+/// engine commit that has no prebuilt.
+class _NoPrebuiltCas extends Cas {
+  _NoPrebuiltCas(super.root);
+  int calls = 0;
+  @override
+  Future<File> ensure(String url, {String? expectedSha}) async {
+    calls++;
+    throw StateError('404 $url');
+  }
+}
+
+/// A fake recipe: the fetch phase makes a source tree, the build phase the
+/// files of a real `engine-sdk/`, in the layout build-engine.sh leaves.
+Future<ProcessResult> _recipe(
+  String exe,
+  List<String> args, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+}) async {
+  final out = Directory(args.last)..createSync(recursive: true);
+  if (args[1] == 'fetch') {
+    Directory(p.join(out.path, 'engine', 'src')).createSync(recursive: true);
+    return ProcessResult(0, 0, '', '');
+  }
+  for (final f in [
+    'lib/libflutter_engine.so',
+    'data/icudtl.dat',
+    'bin/gen_snapshot',
+    'clang_x64/bin/gen_snapshot',
+  ]) {
+    File(p.join(out.path, 'engine-sdk', f))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(f);
+  }
+  return ProcessResult(0, 0, '', '');
+}
 
 void main() {
   late Directory tmp;
@@ -263,6 +304,165 @@ void main() {
     expect(r.status, EngineBuildStatus.failed);
     expect(r.message, contains('(build) exited 4: ninja: build stopped'));
     expect(Directory(buildOut).existsSync(), isFalse);
+  });
+
+  group('store key', () {
+    test('a glibc build takes the key a fetched prebuilt has', () async {
+      final builder = EngineBuilder(
+        store: store,
+        buildScript: script,
+        runProcess: _recipe,
+      );
+      final r = await builder.build(
+        commit: 'abc',
+        arch: 'x86_64',
+        mode: 'release',
+      );
+      expect(r.status, EngineBuildStatus.built);
+      final key = EngineArtifacts.engineKey('release', 'x86_64', 'abc');
+      expect(key, 'abc-x86_64-release');
+      expect(store.has(EngineBuilder.kind, key), isTrue);
+      expect(r.storeRoot!.path, store.rootOf(EngineBuilder.kind, key).path);
+      expect(
+        store.has(EngineBuilder.kind, 'abc-linux-x86_64-release-glibc'),
+        isFalse,
+      );
+    });
+
+    // What `emb build` and `emb bundle` do: EngineArtifacts.fetch, which
+    // reported "No published prebuilt" for an engine that had just been built.
+    test(
+      'the engine lookup finds a source build and downloads nothing',
+      () async {
+        final builder = EngineBuilder(
+          store: store,
+          buildScript: script,
+          runProcess: _recipe,
+        );
+        await builder.build(commit: 'abc', arch: 'x86_64', mode: 'release');
+
+        final ws = Directory(p.join(tmp.path, 'ws'))..createSync();
+        final cas = _NoPrebuiltCas(Directory(p.join(tmp.path, 'cache')));
+        final engine = EngineArtifacts(Workspace(ws), cas: cas, store: store);
+        addTearDown(engine.close);
+
+        expect(
+          engine.isCached(runtime: 'release', arch: 'x86_64', commit: 'abc'),
+          isTrue,
+        );
+        final r = await engine.fetch(
+          runtime: 'release',
+          arch: 'x86_64',
+          commit: 'abc',
+        );
+        expect(r.status, EngineFetchStatus.fetched, reason: r.message);
+        expect(cas.calls, 0);
+
+        // The bundle is staged from the build's flat `engine-sdk/` layout.
+        expect(
+          File(
+            p.join(r.bundleDir!, 'lib', 'libflutter_engine.so'),
+          ).readAsStringSync(),
+          'lib/libflutter_engine.so',
+        );
+        expect(
+          File(p.join(r.bundleDir!, 'data', 'icudtl.dat')).existsSync(),
+          isTrue,
+        );
+        // And the SDK link AotBuilder scans holds both gen_snapshots.
+        final link = p.join(
+          Workspace(ws).platformDir('flutter-engine').path,
+          'abc',
+          'engine-sdk-release-x86_64',
+        );
+        for (final gen in ['bin', 'clang_x64/bin']) {
+          expect(
+            File(p.join(link, 'engine-sdk', gen, 'gen_snapshot')).existsSync(),
+            isTrue,
+            reason: gen,
+          );
+        }
+
+        // Another mode of the same commit was not built, and is not found.
+        final other = await engine.fetch(
+          runtime: 'debug',
+          arch: 'x86_64',
+          commit: 'abc',
+        );
+        expect(other.status, EngineFetchStatus.unavailable);
+      },
+    );
+
+    test(
+      'a musl build keeps its profile key, apart from the prebuilt',
+      () async {
+        final builder = EngineBuilder(
+          store: store,
+          buildScript: script,
+          runProcess: _recipe,
+        );
+        const musl = ToolchainProfile(
+          os: TargetOs.linux,
+          libc: Libc.musl,
+          sysrootId: 'poky',
+        );
+        final r = await builder.build(
+          commit: 'abc',
+          arch: 'arm64',
+          mode: 'release',
+          profile: musl,
+        );
+        expect(r.status, EngineBuildStatus.built);
+        expect(
+          store.has(EngineBuilder.kind, 'abc-linux-arm64-release-musl-poky'),
+          isTrue,
+        );
+        expect(store.has(EngineBuilder.kind, 'abc-arm64-release'), isFalse);
+      },
+    );
+
+    test('a build under the old key is moved, not rebuilt', () async {
+      const oldKey = 'abc-linux-x86_64-release-glibc';
+      final old = Directory(p.join(tmp.path, 'old'));
+      File(p.join(old.path, 'engine-sdk', 'lib', 'libflutter_engine.so'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('built earlier');
+      await store.adopt(
+        kind: EngineBuilder.kind,
+        key: oldKey,
+        existingDir: old,
+      );
+
+      var ran = 0;
+      final builder = EngineBuilder(
+        store: store,
+        buildScript: script,
+        runProcess: (exe, args, {workingDirectory, environment}) async {
+          ran++;
+          return ProcessResult(0, 1, '', '');
+        },
+      );
+      final r = await builder.build(
+        commit: 'abc',
+        arch: 'x86_64',
+        mode: 'release',
+      );
+      expect(r.status, EngineBuildStatus.cached);
+      expect(ran, 0);
+      expect(store.has(EngineBuilder.kind, 'abc-x86_64-release'), isTrue);
+      expect(
+        File(
+          p.join(
+            r.storeRoot!.path,
+            'engine-sdk',
+            'lib',
+            'libflutter_engine.so',
+          ),
+        ).readAsStringSync(),
+        'built earlier',
+      );
+      expect(store.entryDir(EngineBuilder.kind, oldKey).existsSync(), isFalse);
+    });
   });
 
   // The recipe is a bash script; `/bin/sh` is dash on Debian and Ubuntu.
