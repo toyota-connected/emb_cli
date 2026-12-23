@@ -141,4 +141,55 @@ void main() {
       expect(embArgs, contains('--no-obfuscate'));
     },
   );
+
+  // Only an existing directory is mounted. With the parent of --output absent
+  // the inner emb wrote the bundle into the container and reported success.
+  test('a routed bundle has its output parent created and mounted, and is '
+      'told the host workspace', () async {
+    final tmp = Directory.systemTemp.createTempSync('emb-bundle-out-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final app = Directory(p.join(tmp.path, 'app'))..createSync();
+    final ws = Directory(p.join(tmp.path, 'ws'))..createSync();
+    final outParent = p.join(tmp.path, 'not', 'there', 'yet');
+
+    late List<String> seen;
+    final reentry = ContainerReentry(
+      host: _mac(),
+      image: 'img',
+      inContainer: false,
+      launcher: ContainerLauncher(
+        run: (exe, args) async {
+          seen = args;
+          return ProcessResult(0, 0, '', '');
+        },
+      ),
+    );
+    final runner = CommandRunner<int>('emb', 'test')
+      ..addCommand(
+        BundleCommand(logger: Logger(), host: _mac(), reentry: reentry),
+      );
+
+    final code = await runner.run([
+      'bundle',
+      '--app-path',
+      app.path,
+      '-w',
+      ws.path,
+      '--arch',
+      'arm64',
+      '-o',
+      p.join(outParent, 'bun'),
+    ]);
+
+    expect(code, 0);
+    expect(Directory(outParent).existsSync(), isTrue);
+    final runtime = seen.sublist(0, seen.indexOf('img'));
+    expect(runtime, containsAllInOrder(['-v', '$outParent:$outParent']));
+    expect(
+      runtime,
+      containsAllInOrder(['-e', 'EMB_HOST_WORKSPACE=${ws.absolute.path}']),
+    );
+    final inner = seen.sublist(seen.indexOf('img'));
+    expect(inner, containsAllInOrder(['--output', p.join(outParent, 'bun')]));
+  });
 }

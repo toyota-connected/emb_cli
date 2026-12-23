@@ -82,4 +82,52 @@ void main() {
     expect(r.message, isNull);
     expect(r.missing, isNotEmpty);
   });
+
+  // In the runtime container the workspace is the image's own, and a bundle
+  // written under it is gone with the container.
+  group('bundleOutputRoot', () {
+    late Directory tmp;
+    late Workspace ws;
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('emb-outroot-');
+      ws = Workspace(Directory(p.join(tmp.path, 'ws'))..createSync());
+    });
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    test('is the workspace root on a host', () {
+      expect(bundleOutputRoot(ws, environment: const {}), ws.root.path);
+      // The variable alone, outside a container, changes nothing.
+      expect(
+        bundleOutputRoot(
+          ws,
+          environment: const {'EMB_HOST_WORKSPACE': '/host/ws'},
+        ),
+        ws.root.path,
+      );
+    });
+
+    test('is the host workspace inside the container', () {
+      const env = {'EMB_IN_CONTAINER': '1', 'EMB_HOST_WORKSPACE': '/host/ws'};
+      expect(bundleOutputRoot(ws, environment: env), '/host/ws');
+      expect(
+        defaultBundleOutput(
+          ws,
+          '/src/my_app',
+          'release',
+          'arm64',
+          environment: env,
+        ),
+        '/host/ws/bundle/my_app-release-arm64',
+      );
+    });
+
+    test('is the workspace root in a container that was told nothing', () {
+      for (final env in [
+        {'EMB_IN_CONTAINER': '1'},
+        {'EMB_IN_CONTAINER': '1', 'EMB_HOST_WORKSPACE': ''},
+      ]) {
+        expect(bundleOutputRoot(ws, environment: env), ws.root.path);
+      }
+    });
+  });
 }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:emb_cli/src/cross/process_runner.dart';
@@ -128,6 +129,7 @@ class AotBuilder {
     final flag = '--$flutterMode';
     final app = p.absolute(appPath);
     final targetArch = arch ?? host.machineArch;
+    await _resolveStalePackages(app, mode);
     final r = await runProcess(
       _flutterBin,
       [
@@ -295,6 +297,8 @@ class AotBuilder {
     final gen =
         genSnapshot ??
         await _resolveGenSnapshot(targetArch, modes, onStep: onStep);
+
+    await _resolveStalePackages(app, modes.isEmpty ? 'aot' : modes.first);
 
     final results = <AotModeResult>[];
     bool? newScheme;
@@ -551,6 +555,68 @@ class AotBuilder {
   String _withTail(String message, String tail) {
     final t = tail.trim();
     return t.isEmpty ? message : '$message\n$t';
+  }
+
+  /// Run `flutter pub get` in [app] when its package config names a package
+  /// directory that is not there.
+  ///
+  /// Flutter resolves packages itself, but only when the config is older than
+  /// the pubspec. A config written somewhere else is newer and wrong: one made
+  /// on the host names the host's pub cache, which the runtime container does
+  /// not have, and one made in a container names that container's. The
+  /// compile then fails on every import of the missing package ("The method
+  /// 'Scaffold' isn't defined"), nowhere near the cause.
+  ///
+  /// A failure here is not reported: the build that follows fails with
+  /// Flutter's own message.
+  Future<void> _resolveStalePackages(String app, String label) async {
+    final config = _packageConfig(app);
+    if (config == null || !packageConfigIsStale(config)) return;
+    await runProcess(
+      _flutterBin,
+      ['pub', 'get', ...embVerbosity.flutterArgs],
+      workingDirectory: app,
+      output: ProcessOutputMode.stream,
+      label: '$label:pub',
+    );
+  }
+
+  /// Whether the package config at [path] names a package root that does not
+  /// exist. False for a config that cannot be read: that is for the compiler
+  /// to report.
+  static bool packageConfigIsStale(String path) {
+    final Object? doc;
+    try {
+      doc = jsonDecode(File(path).readAsStringSync());
+    } on FileSystemException {
+      return false;
+    } on FormatException {
+      return false;
+    }
+    if (doc is! Map<String, dynamic>) return false;
+    final packages = doc['packages'];
+    if (packages is! List<dynamic>) return false;
+    final base = Uri.directory(p.dirname(p.absolute(path)));
+    for (final entry in packages) {
+      if (entry is! Map<String, dynamic>) continue;
+      final rootUri = entry['rootUri'];
+      if (rootUri is! String || rootUri.isEmpty) continue;
+      final Uri resolved;
+      try {
+        resolved = base.resolve(rootUri);
+      } on FormatException {
+        continue;
+      }
+      if (resolved.scheme != 'file') continue;
+      try {
+        if (!Directory(resolved.toFilePath()).existsSync()) return true;
+      } on FileSystemException {
+        // Not reachable is as good as not there: a config written as root in
+        // a container names /root/.pub-cache, which a user may not look into.
+        return true;
+      }
+    }
+    return false;
   }
 
   /// The package config to compile [app] against, or null when there is none.

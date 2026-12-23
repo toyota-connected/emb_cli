@@ -144,6 +144,7 @@ class BuildCommand extends Command<int> {
     final reentry = _reentry ?? ContainerReentry(host: host);
     final routed = await reentry.maybeRun(
       forceNative: args['exec-native'] as bool,
+      hostWorkspace: workspace.root.absolute.path,
       mounts: ContainerReentry.mountsFor([
         workspace.root.path,
         pkgDir.absolute.path,
@@ -181,7 +182,7 @@ class BuildCommand extends Command<int> {
       for (final mode in modes) {
         final out = build.output != null
             ? p.join(
-                workspace.root.path,
+                bundleOutputRoot(workspace),
                 build.output,
                 '${manifest.id}-$mode-${EngineArtifacts.engineArch(arch)}',
               )

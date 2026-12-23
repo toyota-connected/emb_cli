@@ -83,6 +83,68 @@ void main() {
     );
   });
 
+  group('what the inner emb is given', () {
+    Future<List<String>> runtimeArgs({String? hostWorkspace}) async {
+      late List<String> seen;
+      final r = ContainerReentry(
+        host: _host(HostOs.macos, 'arm64'),
+        launcher: _fakeLauncher((_, args) => seen = args),
+        image: 'img',
+        inContainer: false,
+      );
+      await r.maybeRun(
+        embArgs: const ['bundle'],
+        mounts: const [],
+        hostWorkspace: hostWorkspace,
+      );
+      return seen.sublist(0, seen.indexOf('img'));
+    }
+
+    // The container's own pub cache goes with the container, while the app's
+    // package config stays and points into it.
+    test('a pub cache inside the mounted emb cache', () async {
+      final cache = storePubCacheDir(resolveCacheDir()).path;
+      expect(
+        await runtimeArgs(),
+        containsAllInOrder(['-e', 'PUB_CACHE=$cache']),
+      );
+      expect(p.isWithin(resolveCacheDir().path, cache), isTrue);
+    });
+
+    // Rootless podman: tar as root restores owners that are not mapped.
+    test('tar told not to restore owners', () async {
+      expect(
+        await runtimeArgs(),
+        containsAllInOrder(['-e', 'TAR_OPTIONS=--no-same-owner']),
+      );
+    });
+
+    test('the host workspace, when the caller names one', () async {
+      expect(
+        await runtimeArgs(hostWorkspace: '/host/ws'),
+        containsAllInOrder(['-e', 'EMB_HOST_WORKSPACE=/host/ws']),
+      );
+      expect(
+        (await runtimeArgs()).where((a) => a.startsWith('EMB_HOST_WORKSPACE')),
+        isEmpty,
+      );
+    });
+  });
+
+  test('routes says whether maybeRun would start the container', () {
+    ContainerReentry on(HostOs os, String arch, {bool inContainer = false}) =>
+        ContainerReentry(
+          host: _host(os, arch),
+          image: 'img',
+          inContainer: inContainer,
+        );
+    expect(on(HostOs.linux, 'x86_64').routes(), isFalse);
+    expect(on(HostOs.macos, 'arm64').routes(), isTrue);
+    expect(on(HostOs.linux, 'aarch64').routes(), isTrue);
+    expect(on(HostOs.macos, 'arm64').routes(forceNative: true), isFalse);
+    expect(on(HostOs.macos, 'arm64', inContainer: true).routes(), isFalse);
+  });
+
   test(
     'maybeRun calls onError for tool-not-found (ProcessException)',
     () async {
