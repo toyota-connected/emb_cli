@@ -211,6 +211,9 @@ String hookCmakeScript({
   comment: spec.flatpak?.comment,
 );
 
+/// Name of the per-build-directory file that holds a [sourceFingerprint].
+const sourceStampName = '.emb-source-stamp';
+
 /// Content-based fingerprint of a source tree: sorted relative paths with a
 /// SHA-256 digest of each file's bytes, hashed into a short hex string.
 /// Hidden entries (`.git`, `.dart_tool`, etc.) are excluded.
@@ -1666,55 +1669,44 @@ class CrossCommand extends Command<int> {
     // edits. Computed unconditionally: the skip check reads it, and a
     // successful build writes it.
     final fingerprint = await _sourceFingerprint(source);
-    final stampFile = File(p.join(buildRoot.path, '.emb-source-stamp'));
 
-    // When the caller says skip-if-built, check that (a) the source hasn't
-    // changed since the last build and (b) every backend has an embedder
-    // binary. The build root name encodes buildKey(target), so a config
-    // change yields a new dir and the check naturally misses.
+    // When the caller says skip-if-built, check that every selected backend
+    // (a) was itself built from this source and (b) has an embedder binary.
+    // The stamp is kept in each backend's build directory. One stamp for the
+    // whole build root let a rebuild of one backend vouch for the others:
+    // their old binaries were then handed back as up to date. The build root
+    // name encodes buildKey(target), so a config change yields a new dir and
+    // the check naturally misses.
     if (skipIfBuilt) {
-      final stampMatch =
-          stampFile.existsSync() &&
-          stampFile.readAsStringSync().trim() == fingerprint;
-      if (stampMatch) {
-        final existing = <CrossBuildResult>[];
-        var allPresent = true;
-        if (backends.isEmpty) {
-          final dir = Directory(p.join(buildRoot.path, 'build'));
-          if (dir.existsSync() &&
-              _artifactFor(dir.path, target.package?.bin) != null) {
-            existing.add(CrossBuildResult(success: true, buildDir: dir.path));
-          } else {
-            allPresent = false;
-          }
-        } else {
-          for (final name in backends.keys) {
-            final dir = Directory(p.join(buildRoot.path, 'build-$name'));
-            if (dir.existsSync() &&
-                _artifactFor(dir.path, target.package?.bin) != null) {
-              existing.add(
-                CrossBuildResult(
-                  success: true,
-                  buildDir: dir.path,
-                  backend: name,
-                ),
-              );
-            } else {
-              allPresent = false;
-              break;
-            }
-          }
-        }
-        if (allPresent && existing.isNotEmpty) {
-          _logger.info('  embedder      : up-to-date (skipped)');
-          return _EmbedderResult(
-            results: existing,
-            buildRoot: buildRoot,
-            builder: builder,
-            stageDir: stageDir,
-            overlayPaths: overlayPaths,
+      final existing = <CrossBuildResult>[];
+      var allCurrent = true;
+      final selected = backends.isEmpty
+          ? const <String?>[null]
+          : backends.keys.toList();
+      for (final name in selected) {
+        final dir = Directory(
+          p.join(buildRoot.path, name == null ? 'build' : 'build-$name'),
+        );
+        if (dir.existsSync() &&
+            _sourceStampMatches(dir.path, fingerprint) &&
+            _artifactFor(dir.path, target.package?.bin) != null) {
+          existing.add(
+            CrossBuildResult(success: true, buildDir: dir.path, backend: name),
           );
+        } else {
+          allCurrent = false;
+          break;
         }
+      }
+      if (allCurrent && existing.isNotEmpty) {
+        _logger.info('  embedder      : up-to-date (skipped)');
+        return _EmbedderResult(
+          results: existing,
+          buildRoot: buildRoot,
+          builder: builder,
+          stageDir: stageDir,
+          overlayPaths: overlayPaths,
+        );
       }
     }
 
@@ -1752,9 +1744,24 @@ class CrossCommand extends Command<int> {
         '  build         : $okCount backend(s) in ${_secs(buildSw)}',
       );
     }
-    if (!results.every((r) => r.success)) return null;
+    // Stamp what was built, and only that: a backend this run did not build
+    // keeps the stamp of the source it was built from. A failed backend loses
+    // its stamp, so that whatever binary it left is not taken for current.
+    for (final r in results) {
+      final stamp = _sourceStampFile(r.buildDir);
+      if (r.success) {
+        stamp.parent.createSync(recursive: true);
+        stamp.writeAsStringSync(fingerprint);
+      } else if (stamp.existsSync()) {
+        stamp.deleteSync();
+      }
+    }
+    // The one stamp per build root that older versions wrote says nothing
+    // about any one backend.
+    final rootStamp = _sourceStampFile(buildRoot.path);
+    if (rootStamp.existsSync()) rootStamp.deleteSync();
 
-    stampFile.writeAsStringSync(fingerprint);
+    if (!results.every((r) => r.success)) return null;
 
     return _EmbedderResult(
       results: results,
@@ -2742,11 +2749,28 @@ class CrossCommand extends Command<int> {
     // The bundle may predate edits to the embedder source. Say so rather than
     // refusing: deploying a known-older build is a legitimate thing to do, and
     // the stamp cannot see app-side changes at all.
-    final stamp = File(p.join(buildRoot.path, '.emb-source-stamp'));
-    if (stamp.existsSync() &&
-        stamp.readAsStringSync().trim() != await _sourceFingerprint(source)) {
+    // Each backend carries the stamp of the source it was built from; a build
+    // by an older emb has one stamp for the whole build root.
+    final fingerprint = await _sourceFingerprint(source);
+    final older = <String?>[];
+    for (final r in found) {
+      final own = _sourceStampFile(
+        p.join(
+          buildRoot.path,
+          r.backend == null ? 'build' : 'build-${r.backend}',
+        ),
+      );
+      final stamp = own.existsSync() ? own : _sourceStampFile(buildRoot.path);
+      if (stamp.existsSync() &&
+          stamp.readAsStringSync().trim() != fingerprint) {
+        older.add(r.backend);
+      }
+    }
+    if (older.isNotEmpty) {
+      final which = older.whereType<String>().join(', ');
       _logger.warn(
-        'the embedder source has changed since this bundle was built — '
+        'the embedder source has changed since '
+        '${which.isEmpty ? "this bundle was" : "$which was"} built — '
         'shipping the older build; --build to refresh it',
       );
     }
@@ -3788,6 +3812,17 @@ class CrossCommand extends Command<int> {
 
   static Future<String> _sourceFingerprint(Directory dir) =>
       sourceFingerprint(dir);
+
+  /// The file in an embedder build directory ([buildDir]: `build`, or
+  /// `build-<backend>`) that records the fingerprint of the source it was last
+  /// built from.
+  static File _sourceStampFile(String buildDir) =>
+      File(p.join(buildDir, sourceStampName));
+
+  static bool _sourceStampMatches(String buildDir, String fingerprint) {
+    final stamp = _sourceStampFile(buildDir);
+    return stamp.existsSync() && stamp.readAsStringSync().trim() == fingerprint;
+  }
 
   /// The binary to package: [bin] resolved under [buildDir], else the one
   /// executable there. Null when there is none, or more than one and no [bin]
