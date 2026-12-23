@@ -265,6 +265,95 @@ void main() {
     expect(Directory(buildOut).existsSync(), isFalse);
   });
 
+  // The recipe is a bash script; `/bin/sh` is dash on Debian and Ubuntu.
+  test('both phases run the recipe with bash, not /bin/sh', () async {
+    final exes = <String>[];
+    final builder = EngineBuilder(
+      store: store,
+      buildScript: script,
+      runProcess: (exe, args, {workingDirectory, environment}) async {
+        exes.add(exe);
+        expect(args.first, script.path);
+        final out = Directory(args.last)..createSync(recursive: true);
+        if (args[1] == 'fetch') {
+          Directory(
+            p.join(out.path, 'engine', 'src'),
+          ).createSync(recursive: true);
+        } else {
+          File(p.join(out.path, 'engine-sdk', 'libflutter_engine.so'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('elf');
+        }
+        return ProcessResult(0, 0, '', '');
+      },
+    );
+    await builder.build(commit: 'abc', arch: 'x86_64', mode: 'release');
+    expect(exes, ['bash', 'bash']);
+  });
+
+  test(
+    'offline-strict runs the recipe with bash inside the namespace',
+    () async {
+      List<String>? wrapped;
+      final builder = EngineBuilder(
+        store: store,
+        buildScript: script,
+        runProcess: (exe, args, {workingDirectory, environment}) async {
+          if (exe == 'unshare' && args.length == 3) {
+            return ProcessResult(0, 0, '', '');
+          }
+          final out = Directory(args.last)..createSync(recursive: true);
+          if (exe == 'unshare') {
+            wrapped = args;
+            File(p.join(out.path, 'engine-sdk', 'libflutter_engine.so'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('elf');
+          } else {
+            Directory(
+              p.join(out.path, 'engine', 'src'),
+            ).createSync(recursive: true);
+          }
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+      await builder.fetch(commit: 'abc', arch: 'x86_64', mode: 'release');
+      await builder.build(
+        commit: 'abc',
+        arch: 'x86_64',
+        mode: 'release',
+        strict: true,
+      );
+      final at = wrapped!.indexOf(script.path);
+      expect(wrapped![at - 1], 'bash');
+      expect(wrapped, isNot(contains('/bin/sh')));
+    },
+  );
+
+  test('a host with no bash is told so', () async {
+    final builder = EngineBuilder(
+      store: store,
+      buildScript: script,
+      runProcess: (exe, args, {workingDirectory, environment}) async =>
+          throw ProcessException(exe, args, 'No such file or directory', 2),
+    );
+    final r = await builder.build(
+      commit: 'abc',
+      arch: 'x86_64',
+      mode: 'release',
+    );
+    expect(r.status, EngineBuildStatus.unsupported);
+    expect(r.message, contains('could not run bash'));
+    expect(r.message, contains('needs bash on PATH'));
+  });
+
+  test('the shipped recipe parses under bash', () async {
+    final r = await Process.run('bash', [
+      '-n',
+      p.join('tool', 'engine', 'build-engine.sh'),
+    ]);
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+  });
+
   test('offline build requires a fetched closure; fetch then build', () async {
     final phases = <String>[];
     EngineProcessRunner recorder() {

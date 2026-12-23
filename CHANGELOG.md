@@ -17,6 +17,10 @@ version shipped.
   directory, which is often a RAM disk, and a fetch that failed is resumed by
   the next run. `build-engine.sh` is found from any directory, in the emb_cli
   package emb runs from, and no longer only from an emb_cli checkout (#397).
+- `emb engine --build-engine` works where `/bin/sh` is not bash. emb ran
+  `build-engine.sh`, a bash script, with `/bin/sh`; on Debian and Ubuntu, and
+  so in the builder image, that is dash, which stops at the script's first
+  array. It is run with `bash` (#399).
 
 # 0.8.0
 

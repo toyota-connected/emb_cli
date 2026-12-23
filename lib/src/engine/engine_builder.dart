@@ -93,6 +93,11 @@ class EngineBuilder {
   /// Store kind for the fetched, self-contained engine source closure.
   static const String srcKind = 'engine-src';
 
+  /// The interpreter the recipe is run with. `build-engine.sh` is a bash
+  /// script (arrays, `pipefail`); `/bin/sh` is bash on some distributions and
+  /// dash on Debian and Ubuntu, where it stops at the first array.
+  static const String recipeShell = 'bash';
+
   static Future<ProcessResult> _defaultRunner(
     String exe,
     List<String> args, {
@@ -193,7 +198,7 @@ class EngineBuilder {
     // so that adopting it is a rename.
     final built = outDir ?? _store.stagingDir(kind, key);
     final baseArgv = [
-      '/bin/sh',
+      recipeShell,
       _script.path,
       'build',
       mode,
@@ -203,16 +208,24 @@ class EngineBuilder {
       built.path,
     ];
     final argv = strict ? netnsWrap(baseArgv) : baseArgv;
-    final result = await _run(
-      argv.first,
-      argv.sublist(1),
-      environment: {
-        if (wantOffline) 'EMB_OFFLINE': '1',
-        'EMB_SRC_DIR': closure.path,
-        if (profile.sysrootId != null) 'EMB_SYSROOT_ID': profile.sysrootId!,
-        'EMB_SYSROOT_DIR': ?sysrootDir,
-      },
-    );
+    final ProcessResult result;
+    try {
+      result = await _run(
+        argv.first,
+        argv.sublist(1),
+        environment: {
+          if (wantOffline) 'EMB_OFFLINE': '1',
+          'EMB_SRC_DIR': closure.path,
+          if (profile.sysrootId != null) 'EMB_SYSROOT_ID': profile.sysrootId!,
+          'EMB_SYSROOT_DIR': ?sysrootDir,
+        },
+      );
+    } on ProcessException catch (e) {
+      if (outDir == null && built.existsSync()) {
+        built.deleteSync(recursive: true);
+      }
+      return _noShell(e);
+    }
     if (result.exitCode != 0) {
       if (outDir == null && built.existsSync()) {
         built.deleteSync(recursive: true);
@@ -256,15 +269,20 @@ class EngineBuilder {
     // A checkout is tens of gigabytes: it is made beside the store, and a
     // failed one is kept so that the next run picks the sync up.
     final out = _store.stagingDir(srcKind, commit, fresh: false);
-    final result = await _run('/bin/sh', [
-      _script.path,
-      'fetch',
-      mode,
-      arch,
-      commit,
-      profile.libc.token,
-      out.path,
-    ]);
+    final ProcessResult result;
+    try {
+      result = await _run(recipeShell, [
+        _script.path,
+        'fetch',
+        mode,
+        arch,
+        commit,
+        profile.libc.token,
+        out.path,
+      ]);
+    } on ProcessException catch (e) {
+      return _noShell(e);
+    }
     if (result.exitCode != 0) {
       return EngineBuildResult(
         EngineBuildStatus.failed,
@@ -292,6 +310,13 @@ class EngineBuilder {
       return false; // unshare absent (non-Linux) or userns disabled
     }
   }
+
+  static EngineBuildResult _noShell(ProcessException e) => EngineBuildResult(
+    EngineBuildStatus.unsupported,
+    message:
+        'could not run ${e.executable} (${e.message.trim()}); '
+        'build-engine.sh needs $recipeShell on PATH',
+  );
 
   /// The recipe's last word on stderr, which is where it says why it stopped.
   static String _lastLine(Object? stderr) {
