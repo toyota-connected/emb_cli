@@ -81,6 +81,16 @@ version shipped.
     change ownership`, and files unpacked into the cache were owned by an id
     the user could not remove. tar runs with `--no-same-owner` in the
     container.
+- `EMB_FORCE_CONTAINER=1` routes a Linux x86_64 host through the container
+  too, for `emb engine --build-engine`, `emb aot`, `emb bundle` and `emb
+  build`. It is how the container path, or an image, is tried on such a host;
+  a new `container` workflow uses it to bundle an app through the runtime
+  image on every change to that path, and builds both images.
+- `EMB_OFFLINE=1` in the environment means `--offline` for `emb engine`. It
+  was ignored, and a `--build-engine` with no fetched source then started a
+  download of tens of GB.
+- The README covers engine source builds and the container path: the options,
+  the two images and the variables that select them.
 
 # 0.8.0
 
