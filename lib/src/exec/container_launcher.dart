@@ -135,6 +135,19 @@ class ContainerToolNotFound implements Exception {
 }
 
 /// A host bind-mount, exposed at the same path inside the container.
+/// Whether this host enforces SELinux, read from the kernel
+/// ([enforceFile], `/sys/fs/selinux/enforce`). False on any host without it.
+///
+/// See [ContainerLauncher]'s `selinuxEnforcing`.
+bool hostSelinuxEnforcing({File? enforceFile}) {
+  final f = enforceFile ?? File('/sys/fs/selinux/enforce');
+  try {
+    return f.existsSync() && f.readAsStringSync().trim() == '1';
+  } on FileSystemException {
+    return false;
+  }
+}
+
 class Mount {
   const Mount(this.path, {this.containerPath, this.readOnly = false});
 
@@ -168,22 +181,35 @@ class ContainerLauncher {
     String tool = 'docker',
     bool? interactive,
     bool? tty,
+    bool selinuxEnforcing = false,
   }) : _run = run ?? containerRunner(),
        _tool = tool,
        _interactive = interactive,
-       _tty = tty;
+       _tty = tty,
+       _selinuxEnforcing = selinuxEnforcing;
 
   final ContainerRunner _run;
   final String _tool;
   final bool? _interactive;
   final bool? _tty;
 
+  /// The host enforces SELinux ([hostSelinuxEnforcing]). A directory mounted
+  /// with a plain `-v` then keeps its host label, which a confined container
+  /// may not read: the inner emb stopped at its first file in the cache with
+  /// "Permission denied". With this set and something mounted, the container
+  /// runs with labeling off (`--security-opt label=disable`). The other way,
+  /// a `:z` on each mount, relabels the user's workspace and cache for good.
+  final bool _selinuxEnforcing;
+
   /// The container runtime argv (everything after the executable):
   ///
   /// ```text
-  /// run --rm [-i] [-t] [-v mount…] [-w workdir] -e EMB_IN_CONTAINER=1
-  ///   <image> emb <embArgs> --exec-native
+  /// run --rm [-i] [-t] [--security-opt label=disable] [-v mount…]
+  ///   [-w workdir] -e EMB_IN_CONTAINER=1 <image> emb <embArgs> --exec-native
   /// ```
+  ///
+  /// [selinuxNoLabel] turns SELinux labeling off for the container when it has
+  /// mounts; see the constructor's `selinuxEnforcing`.
   ///
   /// [interactive] keeps the container's stdin open (`-i`); without it a read
   /// inside the container gets EOF. [tty] allocates a pseudo-terminal (`-t`);
@@ -200,12 +226,17 @@ class ContainerLauncher {
     Map<String, String> env = const {},
     bool interactive = false,
     bool tty = false,
+    bool selinuxNoLabel = false,
   }) {
     return [
       'run',
       '--rm',
       if (interactive) '-i',
       if (tty) '-t',
+      if (selinuxNoLabel && mounts.isNotEmpty) ...[
+        '--security-opt',
+        'label=disable',
+      ],
       for (final m in mounts) ...['-v', m.spec],
       if (workdir != null) ...['-w', workdir],
       '-e',
@@ -258,6 +289,7 @@ class ContainerLauncher {
       env: env,
       interactive: _interactive ?? attach,
       tty: _tty ?? attach,
+      selinuxNoLabel: _selinuxEnforcing,
     );
 
     final ProcessResult result;

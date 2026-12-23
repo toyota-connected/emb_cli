@@ -10,7 +10,11 @@
 # podman run --rm -e EMB_IN_CONTAINER=1 \
 # -v "$PWD:$PWD" -v "$EMB_CACHE_DIR:$EMB_CACHE_DIR" -w "$PWD" \
 # emb-engine-runtime emb bundle --app-path./app --arch arm64 --build --exec-native
-FROM debian:bookworm-slim
+# linux/amd64 whatever the host: the engine's clang, the CIPD tools and
+# gen_snapshot are x86_64 binaries. Without it an arm64 host (Apple Silicon, an
+# arm64 Linux box: the hosts this image is for) builds an arm64 image, which
+# cannot run them.
+FROM --platform=linux/amd64 debian:bookworm-slim
 
 ARG EMB_REPO=https://github.com/toyota-connected/emb_cli.git
 ARG EMB_REF=main
