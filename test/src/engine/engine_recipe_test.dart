@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:emb_cli/src/engine/engine_recipe.dart';
+import 'package:emb_cli/src/engine/engine_recipe_assets.g.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -82,15 +83,94 @@ void main() {
     expect(f.path, recipe.path);
   });
 
-  test('nothing found names the path under the current directory', () async {
-    final cwd = dir('elsewhere');
-    final f = await resolveEngineBuildScript(
+  group('a compiled emb, with no emb_cli tree to find', () {
+    Future<File> resolve(Directory cache) => resolveEngineBuildScript(
       environment: const {},
-      currentDirectory: cwd,
+      currentDirectory: dir('elsewhere'),
       resolvePackageUri: noPackage,
       programPaths: [p.join(tmp.path, 'nowhere', 'bin', 'emb')],
+      cacheDir: cache,
     );
-    expect(f.path, p.join(cwd.path, 'tool', 'engine', 'build-engine.sh'));
-    expect(f.existsSync(), isFalse);
+
+    test('writes out the recipe it carries, and runs from that', () async {
+      final cache = dir('cache');
+      final f = await resolve(cache);
+      expect(p.isWithin(p.join(cache.path, 'engine-recipe'), f.path), isTrue);
+      expect(p.basename(f.path), 'build-engine.sh');
+      for (final e in engineRecipeFiles.entries) {
+        final written = File(p.join(f.parent.path, e.key));
+        expect(written.readAsStringSync(), e.value, reason: e.key);
+        // The recipe runs prepare-sdk-<arch>.sh directly: `[ -x "$prep" ]`.
+        expect(written.statSync().mode & 0x49, 0x49, reason: '${e.key} +x');
+      }
+      // It is the real script: bash parses it and it gets as far as its own
+      // argument check.
+      final r = await Process.run('bash', [f.path]);
+      expect(r.exitCode, isNot(0));
+      expect('${r.stderr}', contains('phase: fetch|build'));
+    });
+
+    test('a second call reuses the copy', () async {
+      final cache = dir('cache');
+      final first = await resolve(cache);
+      final stamp = first.lastModifiedSync();
+      final second = await resolve(cache);
+      expect(second.path, first.path);
+      expect(second.lastModifiedSync(), stamp);
+      expect(first.parent.parent.listSync(), hasLength(1));
+    });
+
+    test('a copy that was changed on disk is rewritten, not run', () async {
+      final cache = dir('cache');
+      final f = await resolve(cache);
+      f.writeAsStringSync('#!/bin/sh\necho planted\n');
+      File(p.join(f.parent.path, 'prepare-sdk-arm64.sh')).deleteSync();
+
+      final again = await resolve(cache);
+      expect(again.path, f.path);
+      expect(
+        again.readAsStringSync(),
+        engineRecipeFiles['build-engine.sh'],
+      );
+      expect(
+        File(p.join(f.parent.path, 'prepare-sdk-arm64.sh')).existsSync(),
+        isTrue,
+      );
+    });
+
+    test('other content gets another directory', () async {
+      final cache = dir('cache');
+      final a = await materializeEngineRecipe(
+        cache,
+        files: const {'build-engine.sh': 'one\n'},
+      );
+      final b = await materializeEngineRecipe(
+        cache,
+        files: const {'build-engine.sh': 'two\n'},
+      );
+      expect(a.path, isNot(b.path));
+      expect(a.readAsStringSync(), 'one\n');
+      expect(b.readAsStringSync(), 'two\n');
+    });
+  });
+
+  // The program carries a copy of tool/engine/*.sh; this fails when a script
+  // was edited and `dart run tool/gen_engine_recipe.dart` was not run.
+  test('the recipe carried in the program matches tool/engine', () {
+    final onDisk = {
+      for (final f in Directory(
+        p.join('tool', 'engine'),
+      ).listSync().whereType<File>())
+        if (f.path.endsWith('.sh')) p.basename(f.path): f.readAsStringSync(),
+    };
+    expect(engineRecipeFiles.keys.toSet(), onDisk.keys.toSet());
+    for (final e in onDisk.entries) {
+      expect(
+        engineRecipeFiles[e.key],
+        e.value,
+        reason: '${e.key} differs: run `dart run tool/gen_engine_recipe.dart`',
+      );
+    }
+    expect(engineRecipeFiles, contains('build-engine.sh'));
   });
 }
