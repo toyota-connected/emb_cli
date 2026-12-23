@@ -642,7 +642,8 @@ Both recipes pin `linux/amd64`. Building one moves the local
 `debian:bookworm-slim` tag to that platform.
 
 With rootless podman the files a run writes belong to you. With Docker Engine
-on Linux the container runs as root, and so do the files it writes.
+on Linux the container runs as root, and the bundle, the app's `.dart_tool`
+and what it adds to the cache belong to root.
 
 ---
 
