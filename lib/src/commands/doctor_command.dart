@@ -660,7 +660,7 @@ class DoctorCommand extends Command<int> {
   /// `--offline-probe --engine-commit <sha>` path: certify the engine source
   /// closure (`engine-src/<commit>`) is materialized, and (under [strict]) that
   /// network isolation is available. No build runs — a seconds-scale CI gate to
-  /// run after `emb engine fetch`.
+  /// run after `emb engine --fetch-source`.
   Future<int> _runEngineOfflineProbe(
     HostInfo host,
     String commit, {
@@ -678,7 +678,7 @@ class DoctorCommand extends Command<int> {
         ok: result.closureReady,
         detail: result.closureReady
             ? ''
-            : 'run `emb engine fetch` online first',
+            : 'run `emb engine --fetch-source` online first',
       ),
       ProbeCheck(
         'network isolation',
@@ -713,7 +713,8 @@ class DoctorCommand extends Command<int> {
       return ExitCode.success.code;
     }
     _logger.err(
-      'Engine offline closure is incomplete — run `emb engine fetch`.',
+      'Engine offline closure is incomplete — run '
+      '`emb engine --fetch-source`.',
     );
     return ExitCode.unavailable.code;
   }

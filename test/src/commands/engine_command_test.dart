@@ -148,6 +148,9 @@ class _Harness {
   final builds = <_Build>[];
   final engines = <_FakeEngine>[];
 
+  /// The (commit, arch, mode) of each source fetch asked for.
+  final sourceFetches = <(String, String, String)>[];
+
   /// Runs `emb engine -w <tmp> --commit abc123` plus [extra]; [withCommit]
   /// false leaves the commit to the (empty) workspace.
   Future<int?> run([List<String> extra = const [], bool withCommit = true]) {
@@ -176,6 +179,16 @@ class _Harness {
               offline: offline,
               strict: strict,
             ));
+            return build;
+          },
+      engineSourceFetch:
+          ({
+            required commit,
+            required arch,
+            required mode,
+            profile = ToolchainProfile.linuxGlibc,
+          }) async {
+            sourceFetches.add((commit, arch, mode));
             return build;
           },
       containerLauncher: ContainerLauncher(
@@ -538,6 +551,72 @@ void main() {
       expect(await h.run(['--build-engine']), ExitCode.unavailable.code);
       expect(h.failed.single, contains('build failed'));
     });
+  });
+
+  group('--fetch-source', () {
+    test('fetches the source natively, and neither fetches a prebuilt nor '
+        'builds', () async {
+      final h = _Harness(host: _linuxX64());
+      expect(await h.run(['--fetch-source']), ExitCode.success.code);
+      expect(h.sourceFetches.single, (_commit, 'x86_64', 'release'));
+      expect(h.builds, isEmpty);
+      expect(h.engines, isEmpty);
+      expect(h.launches, isEmpty);
+      expect(h.completed.single, contains('already fetched'));
+    });
+
+    test('a fresh fetch says where it went', () async {
+      final h = _Harness(
+        host: _linuxX64(),
+        build: EngineBuildResult(
+          EngineBuildStatus.built,
+          storeRoot: Directory('/store/engine-src/abc/root'),
+        ),
+      );
+      expect(await h.run(['--fetch-source']), ExitCode.success.code);
+      expect(
+        h.completed.single,
+        'Engine source fetched → /store/engine-src/abc/root',
+      );
+    });
+
+    test('a failed fetch is unavailable, with its message', () async {
+      final h = _Harness(
+        host: _linuxX64(),
+        build: const EngineBuildResult(
+          EngineBuildStatus.failed,
+          message: 'gclient gave up',
+        ),
+      );
+      expect(await h.run(['--fetch-source']), ExitCode.unavailable.code);
+      expect(h.failed.single, contains('gclient gave up'));
+    });
+
+    test('a host that needs the container fetches in it', () async {
+      final h = _Harness();
+      expect(await h.run(['--fetch-source']), ExitCode.success.code);
+      expect(h.sourceFetches, isEmpty);
+      expect(h.embArgs, contains('--fetch-source'));
+      expect(h.embArgs, isNot(contains('--build-engine')));
+      expect(h.completed.single, contains('fetched in'));
+    });
+
+    test('--offline with it is a usage error', () async {
+      final h = _Harness(host: _linuxX64());
+      expect(
+        await h.run(['--fetch-source', '--offline']),
+        ExitCode.usage.code,
+      );
+      expect(h.sourceFetches, isEmpty);
+      expect(h.errors.single, contains('--fetch-source needs the network'));
+    });
+  });
+
+  test('no message names the `emb engine fetch` that never existed', () {
+    final h = _Harness();
+    final usage = EngineCommand(logger: h.logger).argParser.usage;
+    expect(usage, isNot(contains('emb engine fetch')));
+    expect(usage, contains('emb engine --fetch-source'));
   });
 
   test('a stray positional argument is rejected', () async {

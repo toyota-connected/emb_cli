@@ -23,8 +23,14 @@ void main() {
   /// A fake recipe that writes a minimal engine-sdk tree into the out dir.
   EngineProcessRunner fakeRecipe({required List<int> callCount}) {
     return (exe, args, {workingDirectory, environment}) async {
-      callCount[0]++;
       final out = Directory(args.last)..createSync(recursive: true);
+      if (args[1] == 'fetch') {
+        Directory(
+          p.join(out.path, 'engine', 'src'),
+        ).createSync(recursive: true);
+        return ProcessResult(0, 0, '', '');
+      }
+      callCount[0]++;
       File(p.join(out.path, 'engine-sdk', 'libflutter_engine.so'))
         ..createSync(recursive: true)
         ..writeAsStringSync('elf');
@@ -101,6 +107,162 @@ void main() {
       mode: 'release',
     );
     expect(r.status, EngineBuildStatus.failed);
+  });
+
+  test('an online build fetches the source when the store has none', () async {
+    final phases = <String>[];
+    final srcDirs = <String?>[];
+    final builder = EngineBuilder(
+      store: store,
+      buildScript: script,
+      runProcess: (exe, args, {workingDirectory, environment}) async {
+        phases.add(args[1]);
+        final out = Directory(args.last)..createSync(recursive: true);
+        if (args[1] == 'fetch') {
+          Directory(
+            p.join(out.path, 'engine', 'src'),
+          ).createSync(recursive: true);
+        } else {
+          srcDirs.add(environment?['EMB_SRC_DIR']);
+          File(p.join(out.path, 'engine-sdk', 'libflutter_engine.so'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('elf');
+        }
+        return ProcessResult(0, 0, '', '');
+      },
+    );
+
+    final first = await builder.build(
+      commit: 'abc',
+      arch: 'x86_64',
+      mode: 'release',
+    );
+    expect(first.status, EngineBuildStatus.built);
+    expect(phases, ['fetch', 'build']);
+    final closure = store.rootOf(EngineBuilder.srcKind, 'abc');
+    expect(srcDirs.single, closure.path);
+    expect(
+      Directory(p.join(closure.path, 'engine', 'src')).existsSync(),
+      isTrue,
+    );
+
+    // A second mode of the same commit builds from the closure already there.
+    final second = await builder.build(
+      commit: 'abc',
+      arch: 'x86_64',
+      mode: 'debug',
+    );
+    expect(second.status, EngineBuildStatus.built);
+    expect(phases, ['fetch', 'build', 'build']);
+  });
+
+  test('a failed fetch stops the build, says why, and is resumed', () async {
+    final outs = <String>[];
+    var fail = true;
+    final builder = EngineBuilder(
+      store: store,
+      buildScript: script,
+      runProcess: (exe, args, {workingDirectory, environment}) async {
+        final out = Directory(args.last)..createSync(recursive: true);
+        if (args[1] == 'fetch') {
+          outs.add(out.path);
+          if (fail) {
+            File(p.join(out.path, 'partial')).writeAsStringSync('x');
+            return ProcessResult(0, 1, '', 'noise\nfatal: no route to host\n');
+          }
+          Directory(
+            p.join(out.path, 'engine', 'src'),
+          ).createSync(recursive: true);
+        } else {
+          File(p.join(out.path, 'engine-sdk', 'libflutter_engine.so'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('elf');
+        }
+        return ProcessResult(0, 0, '', '');
+      },
+    );
+
+    final failed = await builder.build(
+      commit: 'abc',
+      arch: 'x86_64',
+      mode: 'release',
+    );
+    expect(failed.status, EngineBuildStatus.failed);
+    expect(failed.message, contains('(fetch) exited 1'));
+    expect(failed.message, contains('fatal: no route to host'));
+    expect(failed.message, contains(outs.single));
+    expect(store.rootOf(EngineBuilder.srcKind, 'abc').existsSync(), isFalse);
+
+    fail = false;
+    final ok = await builder.build(
+      commit: 'abc',
+      arch: 'x86_64',
+      mode: 'release',
+    );
+    expect(ok.status, EngineBuildStatus.built);
+    expect(outs, hasLength(2));
+    expect(outs[1], outs[0], reason: 'the partial checkout is picked up');
+    expect(
+      File(
+        p.join(store.rootOf(EngineBuilder.srcKind, 'abc').path, 'partial'),
+      ).existsSync(),
+      isTrue,
+    );
+  });
+
+  test('the trees are made beside the store, not in the system temp', () async {
+    final outs = <String>[];
+    final builder = EngineBuilder(
+      store: store,
+      buildScript: script,
+      runProcess: (exe, args, {workingDirectory, environment}) async {
+        outs.add(args.last);
+        final out = Directory(args.last)..createSync(recursive: true);
+        if (args[1] == 'fetch') {
+          Directory(
+            p.join(out.path, 'engine', 'src'),
+          ).createSync(recursive: true);
+        } else {
+          File(p.join(out.path, 'engine-sdk', 'libflutter_engine.so'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('elf');
+        }
+        return ProcessResult(0, 0, '', '');
+      },
+    );
+    await builder.build(commit: 'abc', arch: 'x86_64', mode: 'release');
+    expect(outs, hasLength(2));
+    for (final out in outs) {
+      expect(p.isWithin(store.root.path, out), isTrue, reason: out);
+      expect(Directory(out).existsSync(), isFalse, reason: 'moved, not copied');
+    }
+  });
+
+  test('a failed build says why and leaves no tree behind', () async {
+    late String buildOut;
+    final builder = EngineBuilder(
+      store: store,
+      buildScript: script,
+      runProcess: (exe, args, {workingDirectory, environment}) async {
+        final out = Directory(args.last)..createSync(recursive: true);
+        if (args[1] == 'fetch') {
+          Directory(
+            p.join(out.path, 'engine', 'src'),
+          ).createSync(recursive: true);
+          return ProcessResult(0, 0, '', '');
+        }
+        buildOut = out.path;
+        return ProcessResult(0, 4, '', 'ninja: build stopped\n');
+      },
+    );
+    final r = await builder.build(
+      commit: 'abc',
+      arch: 'x86_64',
+      mode: 'release',
+    );
+    expect(r.status, EngineBuildStatus.failed);
+    expect(r.message, contains('(build) exited 4: ninja: build stopped'));
+    expect(Directory(buildOut).existsSync(), isFalse);
   });
 
   test('offline build requires a fetched closure; fetch then build', () async {

@@ -28,6 +28,16 @@ class EngineBuildResult {
   final String? message;
 }
 
+/// The fetch phase alone, injectable into `EngineCommand` for testing
+/// `--fetch-source` without a real checkout.
+typedef EngineSourceFetchFn =
+    Future<EngineBuildResult> Function({
+      required String commit,
+      required String arch,
+      required String mode,
+      ToolchainProfile profile,
+    });
+
 /// A single-mode engine build, injectable into `EngineCommand` for testing the
 /// fetch-else-build dispatch without a real engine build.
 typedef EngineBuildFn =
@@ -96,8 +106,9 @@ class EngineBuilder {
   );
 
   /// Build (or reuse a cached) engine SDK for [commit]/[arch]/[mode] under
-  /// [profile]. An [offline] build requires the fetch phase to have populated
-  /// the closure first.
+  /// [profile]. An online build runs the fetch phase first when the store has
+  /// no source closure for [commit]; an [offline] one requires it to be there
+  /// already.
   Future<EngineBuildResult> build({
     required String commit,
     required String arch,
@@ -132,7 +143,7 @@ class EngineBuilder {
         EngineBuildStatus.unsupported,
         message:
             'offline build needs the fetch phase first: no engine-src closure '
-            'for $commit (run `emb engine fetch`)',
+            'for $commit (run `emb engine --fetch-source` online)',
       );
     }
 
@@ -152,6 +163,21 @@ class EngineBuilder {
     final missingScript = _requireScript();
     if (missingScript != null) return missingScript;
 
+    // The build phase only builds: the source closure is the fetch phase's to
+    // make. Online, fetch what is not there yet.
+    if (!closure.existsSync()) {
+      final fetched = await fetch(
+        commit: commit,
+        arch: arch,
+        mode: mode,
+        profile: profile,
+      );
+      if (fetched.status != EngineBuildStatus.built &&
+          fetched.status != EngineBuildStatus.cached) {
+        return fetched;
+      }
+    }
+
     // For an Alpine musl target, materialize the apk sysroot and pass it to the
     // recipe via EMB_SYSROOT_DIR (poky-musl uses OE staging instead).
     String? sysrootDir;
@@ -163,8 +189,9 @@ class EngineBuilder {
 
     // Drive the shared recipe (build phase). It emits `engine-sdk/` under out.
     // Under strict, the whole build tree runs inside one network namespace.
-    final built =
-        outDir ?? Directory.systemTemp.createTempSync('emb-engine-build-');
+    // The tree is made beside the store, not in the system temp directory,
+    // so that adopting it is a rename.
+    final built = outDir ?? _store.stagingDir(kind, key);
     final baseArgv = [
       '/bin/sh',
       _script.path,
@@ -181,15 +208,20 @@ class EngineBuilder {
       argv.sublist(1),
       environment: {
         if (wantOffline) 'EMB_OFFLINE': '1',
-        if (closure.existsSync()) 'EMB_SRC_DIR': closure.path,
+        'EMB_SRC_DIR': closure.path,
         if (profile.sysrootId != null) 'EMB_SYSROOT_ID': profile.sysrootId!,
         'EMB_SYSROOT_DIR': ?sysrootDir,
       },
     );
     if (result.exitCode != 0) {
+      if (outDir == null && built.existsSync()) {
+        built.deleteSync(recursive: true);
+      }
       return EngineBuildResult(
         EngineBuildStatus.failed,
-        message: 'build-engine.sh (build) exited ${result.exitCode}',
+        message:
+            'build-engine.sh (build) exited ${result.exitCode}'
+            '${_lastLine(result.stderr)}',
       );
     }
 
@@ -221,7 +253,9 @@ class EngineBuilder {
     final missingScript = _requireScript();
     if (missingScript != null) return missingScript;
 
-    final out = Directory.systemTemp.createTempSync('emb-engine-src-');
+    // A checkout is tens of gigabytes: it is made beside the store, and a
+    // failed one is kept so that the next run picks the sync up.
+    final out = _store.stagingDir(srcKind, commit, fresh: false);
     final result = await _run('/bin/sh', [
       _script.path,
       'fetch',
@@ -234,7 +268,10 @@ class EngineBuilder {
     if (result.exitCode != 0) {
       return EngineBuildResult(
         EngineBuildStatus.failed,
-        message: 'build-engine.sh (fetch) exited ${result.exitCode}',
+        message:
+            'build-engine.sh (fetch) exited ${result.exitCode}'
+            '${_lastLine(result.stderr)}; the partial checkout is kept in '
+            '${out.path} and the next run resumes it',
       );
     }
     final root = await _store.adopt(
@@ -256,13 +293,21 @@ class EngineBuilder {
     }
   }
 
+  /// The recipe's last word on stderr, which is where it says why it stopped.
+  static String _lastLine(Object? stderr) {
+    final lines = '$stderr'.trim().split('\n');
+    final last = lines.isEmpty ? '' : lines.last.trim();
+    return last.isEmpty ? '' : ': $last';
+  }
+
   EngineBuildResult? _requireScript() {
     if (_script.existsSync()) return null;
     return EngineBuildResult(
       EngineBuildStatus.unsupported,
       message:
           'engine build recipe not found at ${_script.path}; set '
-          'EMB_ENGINE_BUILD_SCRIPT to build-engine.sh (design decision D1)',
+          'EMB_ENGINE_BUILD_SCRIPT to the path of build-engine.sh, which is '
+          'tool/engine/build-engine.sh in an emb_cli checkout',
     );
   }
 }
