@@ -65,6 +65,22 @@ version shipped.
     and the build then stopped at ninja, which asked for depot_tools to be
     initialized. The fetch phase of `build-engine.sh` runs depot_tools'
     `ensure_bootstrap` itself.
+- `emb bundle` and `emb build` routed into the runtime container (a host that
+  is not Linux x86_64) produce a bundle on the host. Four things stopped it:
+  - With no `--output`, the bundle was written under the image's own
+    workspace, reported as assembled with exit 0, and removed with the
+    container. It is written under the host workspace.
+  - With `--output` in a directory that did not exist yet, that directory was
+    not mounted and the bundle was lost the same way. It is created first.
+  - The container's pub cache went with the container while the app's
+    `.dart_tool/package_config.json` stayed and pointed into it, so the next
+    bundle of the same app failed to compile. The pub cache is kept in the emb
+    cache, and a package config that names a missing package directory is
+    resolved again (`flutter pub get`) before the build, on any host.
+  - Under rootless podman, Flutter's downloads failed to unpack with `Cannot
+    change ownership`, and files unpacked into the cache were owned by an id
+    the user could not remove. tar runs with `--no-same-owner` in the
+    container.
 
 # 0.8.0
 

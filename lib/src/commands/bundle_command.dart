@@ -123,13 +123,21 @@ class BundleCommand extends Command<int> {
     // on a non-Linux/non-x86_64 host, route through the runtime container.
     final explicitOutput = args['output'] as String?;
     final reentry = _reentry ?? ContainerReentry(host: host);
+    final forceNative = args['exec-native'] as bool;
+    if (explicitOutput != null && reentry.routes(forceNative: forceNative)) {
+      // Only an existing directory is mounted. Without this one the inner emb
+      // writes the bundle into the container and reports success.
+      Directory(explicitOutput).absolute.parent.createSync(recursive: true);
+    }
     final routed = await reentry.maybeRun(
-      forceNative: args['exec-native'] as bool,
+      forceNative: forceNative,
+      hostWorkspace: workspace.root.absolute.path,
       mounts: ContainerReentry.mountsFor([
         workspace.root.path,
         Directory(appPath).absolute.path,
         ensureCacheDir().path,
-        if (explicitOutput != null) Directory(explicitOutput).parent.path,
+        if (explicitOutput != null)
+          Directory(explicitOutput).absolute.parent.path,
       ]),
       embArgs: [
         'bundle',

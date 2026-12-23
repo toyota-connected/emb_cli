@@ -99,14 +99,38 @@ Future<BundleResult> buildAndAssemble({
   );
 }
 
+/// The workspace root that bundles are written under.
+///
+/// [workspace]'s own, except inside the runtime container: there the workspace
+/// is the image's, and a bundle under it is gone with the container. The outer
+/// emb names the host's workspace root in `EMB_HOST_WORKSPACE` and mounts it.
+String bundleOutputRoot(
+  Workspace workspace, {
+  Map<String, String>? environment,
+}) {
+  final env = environment ?? Platform.environment;
+  final hostRoot = env['EMB_HOST_WORKSPACE'];
+  if (env.containsKey('EMB_IN_CONTAINER') &&
+      hostRoot != null &&
+      hostRoot.isNotEmpty) {
+    return hostRoot;
+  }
+  return workspace.root.path;
+}
+
 /// The default bundle output directory: `<workspace>/bundle/<app>-<mode>-<token>`.
 String defaultBundleOutput(
   Workspace workspace,
   String appPath,
   String mode,
-  String arch,
-) {
+  String arch, {
+  Map<String, String>? environment,
+}) {
   final name = p.basename(p.absolute(appPath));
   final token = EngineArtifacts.engineArch(arch);
-  return p.join(workspace.root.path, 'bundle', '$name-$mode-$token');
+  return p.join(
+    bundleOutputRoot(workspace, environment: environment),
+    'bundle',
+    '$name-$mode-$token',
+  );
 }
