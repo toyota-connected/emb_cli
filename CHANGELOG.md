@@ -7,6 +7,27 @@ version shipped.
 - `emb engine --build-engine` builds a Flutter 3.52 engine again:
   `build-engine.sh` passes `--no-goma` only when the engine's `tools/gn` still
   lists it. 3.52 removed the flag and gn stopped at it (#394).
+- `emb engine --build-engine` builds from a clean cache: it fetches the engine
+  source first when the store has none for the commit, where it ran only the
+  build phase and stopped with `exited 3`. `emb engine --fetch-source` does
+  the fetch alone, for a later `--offline` build; the messages that named an
+  `emb engine fetch` subcommand, which never existed, name it instead. A
+  failed phase now ends with the recipe's last line of output. The checkout
+  and the build tree are made beside the store and not in the system temp
+  directory, which is often a RAM disk, and a fetch that failed is resumed by
+  the next run. `build-engine.sh` is found from any directory, in the emb_cli
+  package emb runs from, and no longer only from an emb_cli checkout (#397).
+- `emb engine --build-engine` works where `/bin/sh` is not bash. emb ran
+  `build-engine.sh`, a bash script, with `/bin/sh`; on Debian and Ubuntu, and
+  so in the builder image, that is dash, which stops at the script's first
+  array. It is run with `bash` (#399).
+- `emb build` and `emb bundle` find an engine that `emb engine --build-engine`
+  built. The build was stored under `<commit>-linux-<arch>-<mode>-glibc` and
+  looked up under `<commit>-<arch>-<mode>`, so the next step still reported
+  `No published prebuilt`. A glibc build is stored under the key a fetched
+  prebuilt has; a build already in the store under the old key is moved the
+  next time `emb engine --build-engine` runs, not rebuilt. A musl build keeps
+  its own key (#400).
 
 # 0.8.0
 

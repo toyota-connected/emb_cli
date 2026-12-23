@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:emb_cli/src/cache/store.dart';
 import 'package:emb_cli/src/cross/offline_enforcement.dart' show netnsWrap;
+import 'package:emb_cli/src/engine/engine_artifacts.dart';
 import 'package:emb_cli/src/engine/engine_toolchain.dart';
 
 /// Outcome of an engine source build.
@@ -27,6 +28,16 @@ class EngineBuildResult {
   final Directory? storeRoot;
   final String? message;
 }
+
+/// The fetch phase alone, injectable into `EngineCommand` for testing
+/// `--fetch-source` without a real checkout.
+typedef EngineSourceFetchFn =
+    Future<EngineBuildResult> Function({
+      required String commit,
+      required String arch,
+      required String mode,
+      ToolchainProfile profile,
+    });
 
 /// A single-mode engine build, injectable into `EngineCommand` for testing the
 /// fetch-else-build dispatch without a real engine build.
@@ -55,7 +66,7 @@ typedef SysrootResolver = Future<Directory> Function({required String arch});
 
 /// Builds a Flutter engine SDK from source when no prebuilt is published, then
 /// adopts the result into the shared store so it is a drop-in for a fetched
-/// artifact (same `kind:'engine'` key).
+/// artifact (same `kind:'engine'` key; see [storeKeyFor]).
 ///
 /// The heavy orchestration (gclient sync + hooks → gn → ninja → prepare-sdk) is
 /// delegated to a shared `build-engine.sh` (design decision D1) driven by
@@ -83,6 +94,35 @@ class EngineBuilder {
   /// Store kind for the fetched, self-contained engine source closure.
   static const String srcKind = 'engine-src';
 
+  /// The interpreter the recipe is run with. `build-engine.sh` is a bash
+  /// script (arrays, `pipefail`); `/bin/sh` is bash on some distributions and
+  /// dash on Debian and Ubuntu, where it stops at the first array.
+  static const String recipeShell = 'bash';
+
+  /// The store key a build of [commit]/[arch]/[mode] under [profile] is kept
+  /// under.
+  ///
+  /// The native Linux/glibc profile is what the published prebuilts are, so
+  /// its build takes the key a fetched prebuilt has
+  /// ([EngineArtifacts.engineKey]): `emb build`, `emb bundle` and a later
+  /// `emb engine` look an engine up by that key and nothing else. Any other
+  /// profile (a musl sysroot, another compiler) is a different artifact, has
+  /// no prebuilt to stand in for, and keeps [ToolchainProfile.storeKey].
+  static String storeKeyFor({
+    required ToolchainProfile profile,
+    required String commit,
+    required String arch,
+    required String mode,
+  }) => _isPrebuiltProfile(profile)
+      ? EngineArtifacts.engineKey(mode, arch, commit)
+      : profile.storeKey(commit: commit, arch: arch, mode: mode);
+
+  static bool _isPrebuiltProfile(ToolchainProfile profile) =>
+      profile.os == TargetOs.linux &&
+      profile.libc == Libc.glibc &&
+      profile.sysrootId == null &&
+      profile.compilerId == ToolchainProfile.engineClang;
+
   static Future<ProcessResult> _defaultRunner(
     String exe,
     List<String> args, {
@@ -96,8 +136,9 @@ class EngineBuilder {
   );
 
   /// Build (or reuse a cached) engine SDK for [commit]/[arch]/[mode] under
-  /// [profile]. An [offline] build requires the fetch phase to have populated
-  /// the closure first.
+  /// [profile]. An online build runs the fetch phase first when the store has
+  /// no source closure for [commit]; an [offline] one requires it to be there
+  /// already.
   Future<EngineBuildResult> build({
     required String commit,
     required String arch,
@@ -117,12 +158,34 @@ class EngineBuilder {
     }
 
     final wantOffline = offline || strict;
-    final key = profile.storeKey(commit: commit, arch: arch, mode: mode);
+    final key = storeKeyFor(
+      profile: profile,
+      commit: commit,
+      arch: arch,
+      mode: mode,
+    );
 
     // Cache hit → the drop-in is already in the shared store.
     final cachedRoot = _store.rootOf(kind, key);
     if (cachedRoot.existsSync()) {
       return EngineBuildResult(EngineBuildStatus.cached, storeRoot: cachedRoot);
+    }
+
+    // A build made before the key was the prebuilt's sits under the profile
+    // key, where nothing reads it. Move it over: rebuilding takes hours.
+    final legacyKey = profile.storeKey(commit: commit, arch: arch, mode: mode);
+    if (legacyKey != key && _store.has(kind, legacyKey)) {
+      final root = await _store.adopt(
+        kind: kind,
+        key: key,
+        existingDir: _store.rootOf(kind, legacyKey),
+      );
+      try {
+        _store.entryDir(kind, legacyKey).deleteSync(recursive: true);
+      } on FileSystemException {
+        // Another emb moved it first and has removed what was left.
+      }
+      return EngineBuildResult(EngineBuildStatus.cached, storeRoot: root);
     }
 
     // An offline build must build from a previously fetched closure.
@@ -132,7 +195,7 @@ class EngineBuilder {
         EngineBuildStatus.unsupported,
         message:
             'offline build needs the fetch phase first: no engine-src closure '
-            'for $commit (run `emb engine fetch`)',
+            'for $commit (run `emb engine --fetch-source` online)',
       );
     }
 
@@ -152,6 +215,21 @@ class EngineBuilder {
     final missingScript = _requireScript();
     if (missingScript != null) return missingScript;
 
+    // The build phase only builds: the source closure is the fetch phase's to
+    // make. Online, fetch what is not there yet.
+    if (!closure.existsSync()) {
+      final fetched = await fetch(
+        commit: commit,
+        arch: arch,
+        mode: mode,
+        profile: profile,
+      );
+      if (fetched.status != EngineBuildStatus.built &&
+          fetched.status != EngineBuildStatus.cached) {
+        return fetched;
+      }
+    }
+
     // For an Alpine musl target, materialize the apk sysroot and pass it to the
     // recipe via EMB_SYSROOT_DIR (poky-musl uses OE staging instead).
     String? sysrootDir;
@@ -163,10 +241,11 @@ class EngineBuilder {
 
     // Drive the shared recipe (build phase). It emits `engine-sdk/` under out.
     // Under strict, the whole build tree runs inside one network namespace.
-    final built =
-        outDir ?? Directory.systemTemp.createTempSync('emb-engine-build-');
+    // The tree is made beside the store, not in the system temp directory,
+    // so that adopting it is a rename.
+    final built = outDir ?? _store.stagingDir(kind, key);
     final baseArgv = [
-      '/bin/sh',
+      recipeShell,
       _script.path,
       'build',
       mode,
@@ -176,25 +255,39 @@ class EngineBuilder {
       built.path,
     ];
     final argv = strict ? netnsWrap(baseArgv) : baseArgv;
-    final result = await _run(
-      argv.first,
-      argv.sublist(1),
-      environment: {
-        if (wantOffline) 'EMB_OFFLINE': '1',
-        if (closure.existsSync()) 'EMB_SRC_DIR': closure.path,
-        if (profile.sysrootId != null) 'EMB_SYSROOT_ID': profile.sysrootId!,
-        'EMB_SYSROOT_DIR': ?sysrootDir,
-      },
-    );
+    final ProcessResult result;
+    try {
+      result = await _run(
+        argv.first,
+        argv.sublist(1),
+        environment: {
+          if (wantOffline) 'EMB_OFFLINE': '1',
+          'EMB_SRC_DIR': closure.path,
+          if (profile.sysrootId != null) 'EMB_SYSROOT_ID': profile.sysrootId!,
+          'EMB_SYSROOT_DIR': ?sysrootDir,
+        },
+      );
+    } on ProcessException catch (e) {
+      if (outDir == null && built.existsSync()) {
+        built.deleteSync(recursive: true);
+      }
+      return _noShell(e);
+    }
     if (result.exitCode != 0) {
+      if (outDir == null && built.existsSync()) {
+        built.deleteSync(recursive: true);
+      }
       return EngineBuildResult(
         EngineBuildStatus.failed,
-        message: 'build-engine.sh (build) exited ${result.exitCode}',
+        message:
+            'build-engine.sh (build) exited ${result.exitCode}'
+            '${_lastLine(result.stderr)}',
       );
     }
 
-    // Adopt the built tree under the same key a fetch would use, making it
-    // indistinguishable from a prebuilt (shareable via cache push/export).
+    // Adopt the built tree under the key a fetch would use (storeKeyFor), so
+    // the consumers find it as they find a prebuilt. They look the files up by
+    // name, so the flatter `engine-sdk/` layout of a build serves them too.
     final root = await _store.adopt(kind: kind, key: key, existingDir: built);
     return EngineBuildResult(EngineBuildStatus.built, storeRoot: root);
   }
@@ -221,28 +314,46 @@ class EngineBuilder {
     final missingScript = _requireScript();
     if (missingScript != null) return missingScript;
 
-    final out = Directory.systemTemp.createTempSync('emb-engine-src-');
-    final result = await _run('/bin/sh', [
-      _script.path,
-      'fetch',
-      mode,
-      arch,
-      commit,
-      profile.libc.token,
-      out.path,
-    ]);
-    if (result.exitCode != 0) {
-      return EngineBuildResult(
-        EngineBuildStatus.failed,
-        message: 'build-engine.sh (fetch) exited ${result.exitCode}',
+    // One checkout of a commit at a time: a second emb waits here, and then
+    // finds the first one's closure in the store.
+    return _store.withStagingLock(srcKind, commit, () async {
+      final landed = _store.rootOf(srcKind, commit);
+      if (landed.existsSync()) {
+        return EngineBuildResult(EngineBuildStatus.cached, storeRoot: landed);
+      }
+      // A checkout is tens of gigabytes: it is made beside the store, and a
+      // failed one is kept so that the next run picks the sync up.
+      final out = _store.stagingDir(srcKind, commit, fresh: false);
+      final ProcessResult result;
+      try {
+        result = await _run(recipeShell, [
+          _script.path,
+          'fetch',
+          mode,
+          arch,
+          commit,
+          profile.libc.token,
+          out.path,
+        ]);
+      } on ProcessException catch (e) {
+        return _noShell(e);
+      }
+      if (result.exitCode != 0) {
+        return EngineBuildResult(
+          EngineBuildStatus.failed,
+          message:
+              'build-engine.sh (fetch) exited ${result.exitCode}'
+              '${_lastLine(result.stderr)}; the partial checkout is kept in '
+              '${out.path} and the next run resumes it',
+        );
+      }
+      final root = await _store.adopt(
+        kind: srcKind,
+        key: commit,
+        existingDir: out,
       );
-    }
-    final root = await _store.adopt(
-      kind: srcKind,
-      key: commit,
-      existingDir: out,
-    );
-    return EngineBuildResult(EngineBuildStatus.built, storeRoot: root);
+      return EngineBuildResult(EngineBuildStatus.built, storeRoot: root);
+    });
   }
 
   /// Whether the host can create a rootless network namespace (the
@@ -256,13 +367,29 @@ class EngineBuilder {
     }
   }
 
+  static EngineBuildResult _noShell(ProcessException e) => EngineBuildResult(
+    EngineBuildStatus.unsupported,
+    message:
+        'could not run ${e.executable} (${e.message.trim()}); '
+        'build-engine.sh needs $recipeShell on PATH',
+  );
+
+  /// The recipe's last word on stderr, which is where it says why it stopped.
+  static String _lastLine(Object? stderr) {
+    final lines = '$stderr'.trim().split('\n');
+    final last = lines.isEmpty ? '' : lines.last.trim();
+    if (last.isEmpty) return '';
+    return last.length > 300 ? ': ${last.substring(0, 300)}…' : ': $last';
+  }
+
   EngineBuildResult? _requireScript() {
     if (_script.existsSync()) return null;
     return EngineBuildResult(
       EngineBuildStatus.unsupported,
       message:
           'engine build recipe not found at ${_script.path}; set '
-          'EMB_ENGINE_BUILD_SCRIPT to build-engine.sh (design decision D1)',
+          'EMB_ENGINE_BUILD_SCRIPT to the path of build-engine.sh, which is '
+          'tool/engine/build-engine.sh in an emb_cli checkout',
     );
   }
 }

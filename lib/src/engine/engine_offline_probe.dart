@@ -37,7 +37,7 @@ class EngineProbeResult {
 /// Certifies that an engine offline build can run for a commit without touching
 /// the network: the source closure is present, and (under strict) a rootless
 /// network namespace is available. No build runs — a seconds-scale CI gate to
-/// run after `emb engine fetch`.
+/// run after `emb engine --fetch-source`.
 class EngineOfflineProbe {
   EngineOfflineProbe({required Store store, IsolationCheck? isolationAvailable})
     : _store = store,

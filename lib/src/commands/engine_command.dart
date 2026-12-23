@@ -7,6 +7,7 @@ import 'package:emb_cli/src/commands/positional_args.dart';
 import 'package:emb_cli/src/engine/engine_abi_gate.dart';
 import 'package:emb_cli/src/engine/engine_artifacts.dart';
 import 'package:emb_cli/src/engine/engine_builder.dart';
+import 'package:emb_cli/src/engine/engine_recipe.dart';
 import 'package:emb_cli/src/engine/engine_toolchain.dart';
 import 'package:emb_cli/src/exec/container_launcher.dart';
 import 'package:emb_cli/src/exec/container_reentry.dart';
@@ -24,7 +25,9 @@ import 'package:path/path.dart' as p;
 /// commit when published, otherwise report that a source build is required.
 /// With `--build-engine`, an unavailable mode is built from source and adopted
 /// into the shared store as a drop-in (opt-in; only flutter-engine CI should
-/// build in CI).
+/// build in CI). The build fetches the engine source first when the store has
+/// none for the commit; `--fetch-source` does that fetch alone, for a later
+/// `--offline` build.
 /// {@endtemplate}
 class EngineCommand extends Command<int> {
   /// {@macro engine_command}
@@ -33,11 +36,13 @@ class EngineCommand extends Command<int> {
     HostInfo? host,
     EngineArtifacts Function(Workspace ws)? engineFactory,
     EngineBuildFn? engineBuild,
+    EngineSourceFetchFn? engineSourceFetch,
     ContainerLauncher? containerLauncher,
   }) : _logger = logger,
        _host = host,
        _engineFactory = engineFactory ?? EngineArtifacts.new,
        _engineBuild = engineBuild,
+       _engineSourceFetch = engineSourceFetch,
        _containerLauncher = containerLauncher {
     argParser
       ..addOption(
@@ -81,6 +86,14 @@ class EngineCommand extends Command<int> {
             'adopt it into the shared store (opt-in; slow).',
         negatable: false,
       )
+      ..addFlag(
+        'fetch-source',
+        help:
+            'Fetch the engine source for the commit into the shared store '
+            'and stop, for a later --build-engine --offline (slow; tens of '
+            'gigabytes). --build-engine does this itself when online.',
+        negatable: false,
+      )
       ..addOption(
         'libc',
         allowed: const ['glibc', 'musl'],
@@ -102,7 +115,7 @@ class EngineCommand extends Command<int> {
         'offline',
         help:
             'Build from the fetched closure with the network denied '
-            '(run `emb engine fetch` first).',
+            '(run `emb engine --fetch-source` first).',
         negatable: false,
       )
       ..addFlag(
@@ -126,6 +139,7 @@ class EngineCommand extends Command<int> {
   final HostInfo? _host;
   final EngineArtifacts Function(Workspace ws) _engineFactory;
   final EngineBuildFn? _engineBuild;
+  final EngineSourceFetchFn? _engineSourceFetch;
   final ContainerLauncher? _containerLauncher;
 
   @override
@@ -178,6 +192,25 @@ class EngineCommand extends Command<int> {
       'Engine commit: $commit arch: $arch '
       '(host: ${host.machineArch}) modes: ${modes.join(", ")}',
     );
+
+    if (args['fetch-source'] as bool) {
+      if (offline) {
+        _logger.err('--fetch-source needs the network; drop --offline.');
+        return ExitCode.usage.code;
+      }
+      final step = StepReporter(_logger).start('Engine source $commit');
+      final fetched = await _fetchSource(
+        host: host,
+        workspace: workspace,
+        commit: commit,
+        arch: arch,
+        mode: modes.first,
+        step: step,
+        inContainer: inContainer,
+        profile: profile,
+      );
+      return fetched ? ExitCode.success.code : ExitCode.unavailable.code;
+    }
 
     final engine = _engineFactory(workspace);
     var anyBuildNeeded = false;
@@ -285,7 +318,7 @@ class EngineCommand extends Command<int> {
       );
     }
 
-    final build = _engineBuild ?? _defaultBuild(workspace);
+    final build = _engineBuild ?? (await _defaultBuilder()).build;
     final result = await build(
       commit: commit,
       arch: arch,
@@ -322,8 +355,63 @@ class EngineCommand extends Command<int> {
     }
   }
 
+  /// Run the fetch phase alone for [commit]. Returns true when the source
+  /// closure is in the store afterwards; completes/fails [step] accordingly.
+  Future<bool> _fetchSource({
+    required HostInfo host,
+    required Workspace workspace,
+    required String commit,
+    required String arch,
+    required String mode,
+    required StepHandle step,
+    required bool inContainer,
+    required ToolchainProfile profile,
+  }) async {
+    final env = resolveExecEnv(
+      host,
+      image: _builderImage(),
+      inContainer: inContainer,
+    );
+    if (env is ContainerExec) {
+      return _buildInContainer(
+        env: env,
+        workspace: workspace,
+        commit: commit,
+        arch: arch,
+        mode: mode,
+        step: step,
+        offline: false,
+        strict: false,
+        profile: profile,
+        fetchOnly: true,
+      );
+    }
+    final fetch = _engineSourceFetch ?? (await _defaultBuilder()).fetch;
+    final result = await fetch(
+      commit: commit,
+      arch: arch,
+      mode: mode,
+      profile: profile,
+    );
+    switch (result.status) {
+      case EngineBuildStatus.cached:
+        step.complete(
+          'Engine source already fetched → ${result.storeRoot?.path}',
+        );
+        return true;
+      case EngineBuildStatus.built:
+        step.complete('Engine source fetched → ${result.storeRoot?.path}');
+        return true;
+      case EngineBuildStatus.unsupported:
+      case EngineBuildStatus.failed:
+        step.fail('Engine source: ${result.message ?? "fetch failed"}');
+        return false;
+    }
+  }
+
   /// Re-enter emb inside the builder container on a non-Linux / non-x86_64
-  /// host. Returns true when the container build succeeds.
+  /// host. Returns true when the container build, or with [fetchOnly] the
+  /// container fetch, succeeds.
   Future<bool> _buildInContainer({
     required ContainerExec env,
     required Workspace workspace,
@@ -334,8 +422,13 @@ class EngineCommand extends Command<int> {
     required bool offline,
     required bool strict,
     required ToolchainProfile profile,
+    bool fetchOnly = false,
   }) async {
-    step.update('Engine $mode: building in ${env.image} (${env.reason})');
+    final what = fetchOnly ? 'Engine source' : 'Engine $mode';
+    step.update(
+      '$what: ${fetchOnly ? "fetching" : "building"} in ${env.image} '
+      '(${env.reason})',
+    );
     final cache = ensureCacheDir();
     final tool = _containerTool();
     final auth = ContainerReentry.containerAuthContext(tool: tool);
@@ -346,7 +439,7 @@ class EngineCommand extends Command<int> {
         image: env.image,
         embArgs: [
           'engine',
-          '--build-engine',
+          if (fetchOnly) '--fetch-source' else '--build-engine',
           '--commit',
           commit,
           '--arch',
@@ -370,31 +463,25 @@ class EngineCommand extends Command<int> {
       );
     } on ContainerToolNotFound catch (e) {
       step.fail(
-        'Engine $mode: ${e.tool} not found (${e.message}). '
+        '$what: ${e.tool} not found (${e.message}). '
         'Is Docker installed and running?',
       );
       return false;
     }
     if (code == 0) {
-      step.complete('Engine $mode built in ${env.image}');
+      step.complete('$what ${fetchOnly ? "fetched" : "built"} in ${env.image}');
       return true;
     }
-    step.fail('Engine $mode: container build failed (exit $code)');
+    step.fail(
+      '$what: container ${fetchOnly ? "fetch" : "build"} failed (exit $code)',
+    );
     return false;
   }
 
-  EngineBuildFn _defaultBuild(Workspace workspace) {
-    final builder = EngineBuilder(
-      store: Store(ensureCacheDir()),
-      buildScript: _resolveBuildScript(),
-    );
-    return builder.build;
-  }
-
-  File _resolveBuildScript() {
-    final override = Platform.environment['EMB_ENGINE_BUILD_SCRIPT'];
-    return File(override ?? p.join('tool', 'engine', 'build-engine.sh'));
-  }
+  Future<EngineBuilder> _defaultBuilder() async => EngineBuilder(
+    store: Store(ensureCacheDir()),
+    buildScript: await resolveEngineBuildScript(),
+  );
 
   String _containerTool() =>
       Platform.environment['EMB_CONTAINER_TOOL'] ?? 'docker';
