@@ -4,6 +4,7 @@ import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:cli_completion/cli_completion.dart';
 import 'package:emb_cli/src/commands/commands.dart';
+import 'package:emb_cli/src/emb_logger.dart';
 import 'package:emb_cli/src/verbosity.dart';
 import 'package:emb_cli/src/version.dart';
 import 'package:mason_logger/mason_logger.dart';
@@ -24,7 +25,7 @@ const description = 'Flutter Embedder CLI Tool';
 class EmbCliCommandRunner extends CompletionCommandRunner<int> {
   /// {@macro emb_cli_command_runner}
   EmbCliCommandRunner({Logger? logger, PubUpdater? pubUpdater})
-    : _logger = logger ?? Logger(),
+    : _logger = logger ?? EmbLogger(),
       _pubUpdater = pubUpdater ?? PubUpdater(),
       super(executableName, description) {
     // Add root options and flags
