@@ -21,6 +21,8 @@ import 'package:test/test.dart';
 
 /// Captures `info` lines so a `--json` envelope can be parsed back.
 class _CaptureLogger extends Logger {
+  _CaptureLogger() : super(level: Level.quiet);
+
   final StringBuffer buffer = StringBuffer();
   @override
   void info(String? message, {LogStyle? style}) => buffer.writeln(message);
@@ -114,7 +116,12 @@ void main() {
 
   Future<int?> run(List<String> args) {
     final runner = CommandRunner<int>('emb', 'test')
-      ..addCommand(CrossCommand(logger: Logger(), host: _host));
+      ..addCommand(
+        CrossCommand(
+          logger: Logger(level: Level.quiet),
+          host: _host,
+        ),
+      );
     return runner.run(args);
   }
 
@@ -312,7 +319,11 @@ void main() {
 
     final crossRunner = CommandRunner<int>('emb', 'test')
       ..addCommand(
-        CrossCommand(logger: Logger(), host: _host, processRunner: runner),
+        CrossCommand(
+          logger: Logger(level: Level.quiet),
+          host: _host,
+          processRunner: runner,
+        ),
       );
     final code = await crossRunner.run([
       'cross',
@@ -430,7 +441,11 @@ void main() {
 
       final crossRunner = CommandRunner<int>('emb', 'test')
         ..addCommand(
-          CrossCommand(logger: Logger(), host: _host, processRunner: runner),
+          CrossCommand(
+            logger: Logger(level: Level.quiet),
+            host: _host,
+            processRunner: runner,
+          ),
         );
       try {
         await crossRunner.run([
@@ -2152,7 +2167,7 @@ void main() {
     final crossRunner = CommandRunner<int>('emb', 'test')
       ..addCommand(
         CrossCommand(
-          logger: Logger(),
+          logger: Logger(level: Level.quiet),
           host: _host,
           processRunner: runner,
           // The packager's context dir is under the cache; keep it in tmp.

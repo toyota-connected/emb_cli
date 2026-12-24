@@ -46,7 +46,11 @@ build:
 
     final runner = CommandRunner<int>('emb', 'test')
       ..addCommand(
-        BuildCommand(logger: Logger(), host: _mac(), reentry: reentry),
+        BuildCommand(
+          logger: Logger(level: Level.quiet),
+          host: _mac(),
+          reentry: reentry,
+        ),
       );
 
     final code = await runner.run(['build', pkg.path, '-w', tmp.path]);
@@ -104,7 +108,11 @@ build:
 
       final runner = CommandRunner<int>('emb', 'test')
         ..addCommand(
-          BuildCommand(logger: Logger(), host: _mac(), reentry: reentry),
+          BuildCommand(
+            logger: Logger(level: Level.quiet),
+            host: _mac(),
+            reentry: reentry,
+          ),
         );
 
       final code = await runner.run([

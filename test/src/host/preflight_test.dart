@@ -58,21 +58,24 @@ void main() {
   group('Preflight.missingTools', () {
     test('returns the subset the probe reports absent, in order', () async {
       final pf = Preflight(
-        Logger(),
+        Logger(level: Level.quiet),
         probe: (t) async => t != 'xz' && t != 'rsync',
       );
       expect(await pf.missingTools(['tar', 'xz', 'rsync']), ['xz', 'rsync']);
     });
 
     test('is empty when every tool is present', () async {
-      final pf = Preflight(Logger(), probe: (_) async => true);
+      final pf = Preflight(
+        Logger(level: Level.quiet),
+        probe: (_) async => true,
+      );
       expect(await pf.missingTools(['tar', 'xz']), isEmpty);
     });
 
     test('an empty tool list never probes', () async {
       var probed = false;
       final pf = Preflight(
-        Logger(),
+        Logger(level: Level.quiet),
         probe: (_) async {
           probed = true;
           return true;
@@ -85,7 +88,7 @@ void main() {
 
   group('Preflight.missingPackages', () {
     Preflight pf(_FakeProvisioner fake, {ToolProbe? probe}) => Preflight(
-      Logger(),
+      Logger(level: Level.quiet),
       probe: probe ?? (_) async => true,
       provisionerFactory: (host, {interactive = true}) => fake,
     );
@@ -152,7 +155,7 @@ void main() {
 
     test('null when no backend is compiled in', () async {
       final p = Preflight(
-        Logger(),
+        Logger(level: Level.quiet),
         provisionerFactory: (host, {interactive = true}) =>
             throw UnsupportedError('no backend'),
       );
@@ -161,7 +164,7 @@ void main() {
 
     test('an empty package list never reaches the backend', () async {
       final p = Preflight(
-        Logger(),
+        Logger(level: Level.quiet),
         provisionerFactory: (host, {interactive = true}) =>
             throw StateError('must not build a provisioner'),
       );

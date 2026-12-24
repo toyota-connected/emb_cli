@@ -14,6 +14,8 @@ class _MockLogger extends Mock implements Logger {}
 
 /// A real logger, so progress output works, that keeps what it was told.
 class _CaptureLogger extends Logger {
+  _CaptureLogger() : super(level: Level.quiet);
+
   final errors = StringBuffer();
   final infos = StringBuffer();
   final warnings = StringBuffer();
