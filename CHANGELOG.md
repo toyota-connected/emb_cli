@@ -4,6 +4,16 @@ New entries go here, not under the heading below. The pubspec reads
 `0.10.0-dev`, and nobody can tell whether work recorded under a published
 version shipped.
 
+## Output
+
+- **A step is reported as whole lines when stdout is not a terminal.** Piped
+  to a file or a CI log, the spinner wrote its first frame with no newline
+  and the result after a carriage return, so a warning or a child's output
+  written in between landed on the same line, behind the frame. With no
+  terminal emb now writes `▶ <step>` when a step starts and `✓ <step> (4.2s)`
+  or `✗ <step> (4.2s)` when it ends, each on a line of its own. On a
+  terminal nothing changes.
+
 # 0.9.1
 
 Released from `main`. A fix for the container path on Docker Engine, and the
