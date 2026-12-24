@@ -1,3 +1,9 @@
+# Unreleased
+
+New entries go here, not under the heading below. The pubspec reads
+`0.10.0-dev`, and nobody can tell whether work recorded under a published
+version shipped.
+
 # 0.9.1
 
 Released from `main`. A fix for the container path on Docker Engine, and the
