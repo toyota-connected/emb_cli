@@ -1,8 +1,10 @@
-# Unreleased
+# 0.9.1
 
-New entries go here, not under the heading below. The pubspec reads
-`0.10.0-dev`, and nobody can tell whether work recorded under a published
-version shipped.
+Released from `main`. A fix for the container path on Docker Engine, and the
+release itself moves into CI: a release tag now publishes the package to
+pub.dev and pushes the two container images, so an emb, its pub.dev version
+and its images match. Main reads `0.10.0-dev` between releases; this is a
+patch release because nothing here adds a command or an option.
 
 ## Upgrading
 
@@ -39,6 +41,14 @@ They are now `ghcr.io/toyota-connected/emb-engine-builder:<emb version>` and
   tag is pushed, with pub.dev's automated publishing and no stored secret. It
   refuses a tag that does not match `pubspec.yaml`, and a `-dev` version. The
   steps are in the README under Releasing.
+
+## Tests
+
+- **The test job no longer crashes on a spinner.** Tests that built a real
+  logger let its progress spinner write to stdout, in front of the test
+  reporter's next line. When the line lost was a test's start, the runner
+  crashed on its end with no test failing. Every logger in the tests is now
+  quiet.
 
 # 0.9.0
 
