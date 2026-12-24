@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:emb_cli/src/cache/cache_dir.dart';
+import 'package:emb_cli/src/exec/container_images.dart';
 import 'package:emb_cli/src/exec/container_launcher.dart';
 import 'package:emb_cli/src/exec/exec_env.dart';
 import 'package:emb_cli/src/host/host_info.dart';
@@ -32,8 +33,7 @@ class ContainerReentry {
   final bool inContainer;
 
   static String _defaultImage() =>
-      Platform.environment['EMB_RUNTIME_IMAGE'] ??
-      'ghcr.io/meta-flutter/emb-engine-runtime:latest';
+      Platform.environment['EMB_RUNTIME_IMAGE'] ?? defaultRuntimeImage();
 
   static bool _detectInContainer() =>
       Platform.environment.containsKey('EMB_IN_CONTAINER');

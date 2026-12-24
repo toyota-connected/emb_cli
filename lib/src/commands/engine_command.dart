@@ -9,6 +9,7 @@ import 'package:emb_cli/src/engine/engine_artifacts.dart';
 import 'package:emb_cli/src/engine/engine_builder.dart';
 import 'package:emb_cli/src/engine/engine_recipe.dart';
 import 'package:emb_cli/src/engine/engine_toolchain.dart';
+import 'package:emb_cli/src/exec/container_images.dart';
 import 'package:emb_cli/src/exec/container_launcher.dart';
 import 'package:emb_cli/src/exec/container_reentry.dart';
 import 'package:emb_cli/src/exec/exec_env.dart';
@@ -548,8 +549,7 @@ class EngineCommand extends Command<int> {
       Platform.environment['EMB_CONTAINER_TOOL'] ?? 'docker';
 
   String _builderImage() =>
-      Platform.environment['EMB_ENGINE_BUILDER_IMAGE'] ??
-      'ghcr.io/meta-flutter/emb-engine-builder:latest';
+      Platform.environment['EMB_ENGINE_BUILDER_IMAGE'] ?? defaultBuilderImage();
 
   Future<List<AbiViolation>> _verifyAbi(
     Directory root,
