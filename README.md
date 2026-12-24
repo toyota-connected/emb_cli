@@ -641,9 +641,11 @@ EMB_RUNTIME_IMAGE=emb-engine-runtime emb bundle --app-path ./app --arch arm64 --
 Both recipes pin `linux/amd64`. Building one moves the local
 `debian:bookworm-slim` tag to that platform.
 
-With rootless podman the files a run writes belong to you. With Docker Engine
-on Linux the container runs as root, and the bundle, the app's `.dart_tool`
-and what it adds to the cache belong to root.
+The files a run writes belong to you. With Docker Engine on Linux the
+container runs as root, so before it exits emb gives what root owns in the
+mounted folders (the workspace, the app, the output, the cache) back to you.
+A run that is killed outright cannot; the next run through the container
+makes up for it. The image has to be built from this version of emb or later.
 
 ---
 

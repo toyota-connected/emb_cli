@@ -27,16 +27,32 @@ Stream<ProcessSignal> _watch(ProcessSignal signal) => signal.watch();
 /// PID 1 exits the kernel kills everything else in the PID namespace, so
 /// flutter, ninja and git go with it.
 ///
+/// [beforeExit] runs first, once: the place for what the container must not
+/// leave undone. A second signal while it runs exits at once.
+///
 /// Does nothing when emb is not PID 1, where the default disposition already
 /// terminates it. Returns the subscriptions (empty in that case).
 List<StreamSubscription<ProcessSignal>> exitOnTerminationWhenInit({
   int? processId,
   SignalWatcher watch = _watch,
   void Function(int code) exit = exit,
+  void Function()? beforeExit,
 }) {
   if ((processId ?? pid) != 1) return const [];
+  var leaving = false;
+  void onSignal(ProcessSignal signal) {
+    if (!leaving) {
+      leaving = true;
+      try {
+        beforeExit?.call();
+      } on Object {
+        // The signal still ends the run.
+      }
+    }
+    exit(signalExitCode(signal));
+  }
+
   return [
-    for (final s in terminationSignals)
-      watch(s).listen((signal) => exit(signalExitCode(signal))),
+    for (final s in terminationSignals) watch(s).listen(onSignal),
   ];
 }

@@ -48,5 +48,47 @@ void main() {
       ctl[ProcessSignal.sigterm]?.add(ProcessSignal.sigterm);
       expect(codes, [130, if (!Platform.isWindows) 143]);
     });
+
+    test('as PID 1, runs beforeExit once, before the exit', () async {
+      final ctl = StreamController<ProcessSignal>(sync: true);
+      final order = <String>[];
+      final subs = exitOnTerminationWhenInit(
+        processId: 1,
+        watch: (s) =>
+            s == ProcessSignal.sigint ? ctl.stream : const Stream.empty(),
+        exit: (code) => order.add('exit $code'),
+        beforeExit: () => order.add('before'),
+      );
+      addTearDown(() async {
+        for (final s in subs) {
+          await s.cancel();
+        }
+        await ctl.close();
+      });
+      ctl
+        ..add(ProcessSignal.sigint)
+        ..add(ProcessSignal.sigint);
+      expect(order, ['before', 'exit 130', 'exit 130']);
+    });
+
+    test('as PID 1, exits even when beforeExit throws', () async {
+      final ctl = StreamController<ProcessSignal>(sync: true);
+      final codes = <int>[];
+      final subs = exitOnTerminationWhenInit(
+        processId: 1,
+        watch: (s) =>
+            s == ProcessSignal.sigint ? ctl.stream : const Stream.empty(),
+        exit: codes.add,
+        beforeExit: () => throw StateError('no'),
+      );
+      addTearDown(() async {
+        for (final s in subs) {
+          await s.cancel();
+        }
+        await ctl.close();
+      });
+      ctl.add(ProcessSignal.sigint);
+      expect(codes, [130]);
+    });
   });
 }
