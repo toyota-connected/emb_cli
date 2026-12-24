@@ -4,6 +4,19 @@ New entries go here, not under the heading below. The pubspec reads
 `0.10.0-dev`, and nobody can tell whether work recorded under a published
 version shipped.
 
+## Containers
+
+- **A run routed into the container no longer leaves root-owned files with
+  Docker Engine on Linux** (#411). The container runs as the host's root
+  there, and the bundle, the app's `.dart_tool` and what it added to the cache
+  came out as `root:root`. emb now names the host user and the writable
+  mounts to the inner emb (`EMB_HOST_OWNER`, `EMB_HOST_OWNED`), which gives
+  what root owns in those folders back before it exits, on Ctrl-C too. It
+  does so only when root in the container is root outside, so a rootless
+  runtime and a remapped user namespace are left alone. Rebuild the images:
+  an image built from an older emb ignores the request. The `container`
+  workflow now fails when a file is left as root's.
+
 # 0.9.0
 
 Released from `main`. The headline is that `emb engine --build-engine` works

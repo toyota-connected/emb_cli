@@ -98,14 +98,21 @@ jobs:
             --mode release --build --no-obfuscate -o "$PWD/out/not/yet/bun"
           test -s out/not/yet/bun/lib/libapp.so || {
             echo "::error::no bundle in the new output directory"; exit 1; }
-      # Not an assertion: Docker Engine runs the container as root, so on Linux
-      # what it writes is root's. Shown so a change in that is seen.
-      - name: 🔎 Who owns what the container wrote
+      # Docker Engine runs the container as root, so what it writes to a
+      # mounted folder is root's unless the inner emb hands it back.
+      - name: 🔎 Nothing the container wrote is left as root's
         if: always()
         run: |
-          for d in "$WS/bundle" out "$APP/.dart_tool" "$EMB_CACHE_DIR"; do
+          for d in "$WS" out "$APP" "$EMB_CACHE_DIR"; do
             [ -e "$d" ] && stat -c '%U:%G %n' "$d" || true
           done
+          left=$(find "$WS" out "$APP" "$EMB_CACHE_DIR" -xdev -uid 0 2>/dev/null | head -20)
+          if [ -n "$left" ]; then
+            echo "$left"
+            echo "::error::the container left files owned by root"; exit 1
+          fi
+          test -n "$(find "$WS/bundle" -xdev -type f -user "$(id -un)" | head -1)" || {
+            echo "::error::no bundle file belongs to the runner's user"; exit 1; }
 
   # The builder image builds, for the right platform, with an emb that runs.
   # A source fetch is tens of GB and an engine build an hour: not run here.

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:emb_cli/src/exec/host_owner.dart';
 import 'package:emb_cli/src/exec/termination_signals.dart';
 import 'package:meta/meta.dart';
 
@@ -182,7 +183,9 @@ class ContainerLauncher {
     bool? interactive,
     bool? tty,
     bool selinuxEnforcing = false,
+    String? Function() owner = hostOwner,
   }) : _run = run ?? containerRunner(),
+       _owner = owner,
        _tool = tool,
        _interactive = interactive,
        _tty = tty,
@@ -192,6 +195,10 @@ class ContainerLauncher {
   final String _tool;
   final bool? _interactive;
   final bool? _tty;
+
+  /// The host user as `uid:gid`, or null when the container need not hand
+  /// anything back; see [hostOwner]. Replaceable for tests.
+  final String? Function() _owner;
 
   /// The host enforces SELinux ([hostSelinuxEnforcing]). A directory mounted
   /// with a plain `-v` then keeps its host label, which a confined container
@@ -281,12 +288,25 @@ class ContainerLauncher {
         stdout.hasTerminal &&
         stderr.hasTerminal &&
         _inForeground();
+    // What the container writes to a mounted folder has to come out as the
+    // user's; see [hostOwnerEnv].
+    final owned = [
+      for (final m in mounts)
+        if (!m.readOnly) m.containerPath ?? m.path,
+    ];
+    final owner = owned.isEmpty ? null : _owner();
     final args = argv(
       image: image,
       embArgs: embArgs,
       mounts: mounts,
       workdir: workdir,
-      env: env,
+      env: {
+        ...env,
+        if (owner != null) ...{
+          hostOwnerEnv: owner,
+          hostOwnedEnv: owned.join(':'),
+        },
+      },
       interactive: _interactive ?? attach,
       tty: _tty ?? attach,
       selinuxNoLabel: _selinuxEnforcing,
