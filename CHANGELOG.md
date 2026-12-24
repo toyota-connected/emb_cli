@@ -4,6 +4,15 @@ New entries go here, not under the heading below. The pubspec reads
 `0.10.0-dev`, and nobody can tell whether work recorded under a published
 version shipped.
 
+## Upgrading
+
+**The default container images moved.** They were
+`ghcr.io/meta-flutter/emb-engine-builder:latest` and
+`ghcr.io/meta-flutter/emb-engine-runtime:latest`, which nothing ever pushed.
+They are now `ghcr.io/toyota-connected/emb-engine-builder:<emb version>` and
+`ghcr.io/toyota-connected/emb-engine-runtime:<emb version>`. A host that sets
+`EMB_ENGINE_BUILDER_IMAGE` and `EMB_RUNTIME_IMAGE` is not affected.
+
 ## Containers
 
 - **A run routed into the container no longer leaves root-owned files with
@@ -16,6 +25,12 @@ version shipped.
   runtime and a remapped user namespace are left alone. Rebuild the images:
   an image built from an older emb ignores the request. The `container`
   workflow now fails when a file is left as root's.
+- **Every release pushes the builder and runtime images** (#410). The
+  `images` workflow builds both from the release tag, checks that each
+  carries the emb of that version, and pushes them tagged with the version
+  and `latest`. A released emb pulls the image of its own version, so the
+  two match; an emb built from `main` takes `latest`. A first run on a host
+  that is not Linux x86_64 no longer needs the images built by hand.
 
 ## Releasing
 

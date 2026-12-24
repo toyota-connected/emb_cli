@@ -623,14 +623,17 @@ mounted at their host paths, so results land where a native run puts them.
 | Variable | Default | Meaning |
 |---|---|---|
 | `EMB_CONTAINER_TOOL` | `docker` | The container program; `podman` works. |
-| `EMB_ENGINE_BUILDER_IMAGE` | `ghcr.io/meta-flutter/emb-engine-builder:latest` | Image for engine source builds. |
-| `EMB_RUNTIME_IMAGE` | `ghcr.io/meta-flutter/emb-engine-runtime:latest` | Image for AOT and bundles. |
+| `EMB_ENGINE_BUILDER_IMAGE` | `ghcr.io/toyota-connected/emb-engine-builder:<emb version>` | Image for engine source builds. |
+| `EMB_RUNTIME_IMAGE` | `ghcr.io/toyota-connected/emb-engine-runtime:<emb version>` | Image for AOT and bundles. |
 | `EMB_FORCE_CONTAINER` | unset | `1` routes a Linux x86_64 host through the container too, to try the path or an image. |
 
 `--exec-native` on any of these commands runs it on the host as it is.
 
 Each image carries emb itself, built from this repository at `EMB_REF`, so an
-image is as old as the emb it was built from. To build your own:
+image is as old as the emb it was built from. Every release pushes both,
+tagged with its version and `latest`, and a released emb pulls the image of
+its own version. An emb built from `main` (a `-dev` version) has no image of
+its own and takes `latest`, the last release's. To build your own:
 
 ```sh
 docker build -f tool/engine/Dockerfile.runtime \
