@@ -17,6 +17,14 @@ version shipped.
   an image built from an older emb ignores the request. The `container`
   workflow now fails when a file is left as root's.
 
+## Releasing
+
+- **A release tag publishes to pub.dev** (#412). 0.9.0 was uploaded by hand
+  from a clean clone. The `publish` workflow now does it when a `v<version>`
+  tag is pushed, with pub.dev's automated publishing and no stored secret. It
+  refuses a tag that does not match `pubspec.yaml`, and a `-dev` version. The
+  steps are in the README under Releasing.
+
 # 0.9.0
 
 Released from `main`. The headline is that `emb engine --build-engine` works

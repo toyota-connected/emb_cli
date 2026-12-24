@@ -1,0 +1,67 @@
+name: publish
+
+# Publishes the package to pub.dev when a release tag is pushed, so a tag and
+# a pub.dev version cannot drift apart. pub.dev takes the upload on the
+# strength of the GitHub OIDC token: no secret is stored here. That has to be
+# turned on for the package in its pub.dev admin page (automated publishing,
+# this repository, tag pattern `v{{version}}`); until it is, the publish job
+# fails and nothing is uploaded.
+#
+# A pub.dev version cannot be replaced, so this runs for tags only. Started by
+# hand it validates and builds the archive and uploads nothing.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The tag has to name the version in pubspec.yaml, and that version has to
+  # be a release: main reads `-dev` between releases.
+  tag:
+    name: tag matches the pubspec
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: 🔎 Compare the tag with pubspec.yaml
+        run: |
+          version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)
+          echo "pubspec: $version, tag: $GITHUB_REF_NAME"
+          case "$version" in
+            ""|*-dev*) echo "::error::pubspec.yaml reads '$version', which is not a release"; exit 1;;
+          esac
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "::error::tag $GITHUB_REF_NAME does not match pubspec.yaml's $version"; exit 1; }
+
+  # Dry run, archive, upload. The dry run fails on any warning.
+  publish:
+    name: publish to pub.dev
+    needs: tag
+    if: github.event_name == 'push'
+    permissions:
+      id-token: write # the OIDC token pub.dev checks
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@v1
+    with:
+      use-flutter: false
+
+  # By hand: the same validation and archive, and no upload.
+  rehearse:
+    name: validate without publishing
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      id-token: write # asked for by the called workflow; nothing is uploaded
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@v1
+    with:
+      use-flutter: false
+      test-run: true

@@ -2189,6 +2189,20 @@ dart test
 All three host-package backends (PackageKit, Homebrew, WinGet) are compiled into
 every build. Each package's native build hook no-ops on unsupported platforms.
 
+### Releasing
+
+1. Merge the release PR: `pubspec.yaml` at the release version, the changelog
+   under that version's heading.
+2. Wait for CI on `main` at the merge commit.
+3. Tag that commit `v<version>` and push the tag.
+
+The `publish` workflow takes it from the tag: it refuses a tag that does not
+match `pubspec.yaml` or a `-dev` version, runs `dart pub publish --dry-run`,
+and uploads to pub.dev. It stores no secret; pub.dev accepts the upload
+because automated publishing is turned on for the package there, for this
+repository and the tag pattern `v{{version}}`. The GitHub release is made by
+hand. Run from the Actions page, the workflow validates and uploads nothing.
+
 [license_badge]: https://img.shields.io/badge/license-Apache%202.0-blue.svg
 [license_link]: https://opensource.org/licenses/Apache-2.0
 [very_good_analysis_badge]: https://img.shields.io/badge/style-very_good_analysis-B22C89.svg
