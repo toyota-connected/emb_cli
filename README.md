@@ -31,7 +31,7 @@ deps → repos → Flutter SDK → engine → AOT → ivi-homescreen bundle
 ## Requirements
 
 - **Dart SDK ≥ 3.10.1** to run/build `emb` — or none preinstalled: `bootstrap.sh`
-  (Linux/macOS) or `bootstrap.ps1` (Windows) fetches a pinned SDK (see
+  (Linux/macOS) or `bootstrap.ps1` (Windows) fetches the newest stable SDK (see
   [Install](#install)).
 - **Python 3.6+** for the bootstrap script.
 - **Linux**: PackageKit for host dependency install (dnf/apt/zypper).
@@ -223,7 +223,7 @@ sudo dnf install -y meson pkgconf-pkg-config wayland-devel \
 ## Install
 
 Quickest path — **no preinstalled Dart or Flutter needed**. The bootstrap script
-fetches a pinned Dart SDK and activates `emb`; `--shellenv` prints the
+fetches the newest stable Dart SDK (`--version` names another) and activates `emb`; `--shellenv` prints the
 shell-specific PATH update for the current session.
 
 ### Linux / macOS
@@ -640,6 +640,25 @@ docker build -f tool/engine/Dockerfile.runtime \
   --build-arg FLUTTER_VERSION=3.50.2 -t emb-engine-runtime .
 EMB_RUNTIME_IMAGE=emb-engine-runtime emb bundle --app-path ./app --arch arm64 --build
 ```
+
+A bundle built through the runtime image is built with the Flutter SDK baked
+into it. A published image takes the newest stable Flutter and Dart on the day
+it is built, so its tag does not say which; its labels do:
+
+```sh
+docker image inspect ghcr.io/toyota-connected/emb-engine-runtime:latest \
+  -f '{{index .Config.Labels "dev.emb.flutter-sdk"}}'
+```
+
+| Label | Image | Meaning |
+|---|---|---|
+| `dev.emb.flutter-sdk` | runtime | The Flutter SDK a bundle is built with. |
+| `dev.emb.flutter-dart-sdk` | runtime | The Dart SDK inside that Flutter SDK, which compiles the app. |
+| `dev.emb.dart-sdk` | both | The Dart SDK that runs emb itself. |
+
+For another Flutter version, build the runtime image with
+`--build-arg FLUTTER_VERSION=<version>`. `--build-arg DART_VERSION=<version>`
+does the same for the Dart SDK that runs emb, in either recipe.
 
 Both recipes pin `linux/amd64`. Building one moves the local
 `debian:bookworm-slim` tag to that platform.
