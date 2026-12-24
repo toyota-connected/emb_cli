@@ -13,6 +13,8 @@ import 'package:test/test.dart';
 
 /// Captures `info` lines for assertions.
 class _CaptureLogger extends Logger {
+  _CaptureLogger() : super(level: Level.quiet);
+
   final StringBuffer buffer = StringBuffer();
   @override
   void info(String? message, {LogStyle? style}) => buffer.writeln(message);

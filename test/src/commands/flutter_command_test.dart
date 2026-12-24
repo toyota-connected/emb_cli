@@ -45,7 +45,7 @@ void main() {
     final runner = CommandRunner<int>('emb', 'test')
       ..addCommand(
         FlutterCommand(
-          logger: Logger(),
+          logger: Logger(level: Level.quiet),
           host: _host,
           sdkFactory: (ws, host) => _FakeSdk(ws),
         ),

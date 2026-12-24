@@ -15,6 +15,8 @@ import 'package:test/test.dart';
 
 /// Captures `info` lines so a `--json` envelope can be parsed back.
 class _CaptureLogger extends Logger {
+  _CaptureLogger() : super(level: Level.quiet);
+
   final StringBuffer buffer = StringBuffer();
   @override
   void info(String? message, {LogStyle? style}) => buffer.writeln(message);
@@ -78,7 +80,7 @@ Future<int?> _run(_FakeProvisioner p) {
   final runner = CommandRunner<int>('emb', 'test')
     ..addCommand(
       DoctorCommand(
-        logger: Logger(),
+        logger: Logger(level: Level.quiet),
         host: _host,
         provisionerFactory: (_) => p,
       ),
@@ -98,7 +100,7 @@ Future<(int?, Map<String, dynamic>)> _runJson(_FakeProvisioner p) async {
 
 /// Records warnings and keeps the rest of [Logger].
 class _WarnLogger extends Logger {
-  _WarnLogger(this.warnings);
+  _WarnLogger(this.warnings) : super(level: Level.quiet);
   final List<String> warnings;
   @override
   void warn(String? message, {String tag = 'WARN', LogStyle? style}) =>
@@ -302,7 +304,7 @@ cross:
       Logger? logger,
       Set<String> missing = const {},
     }) {
-      final log = logger ?? Logger();
+      final log = logger ?? Logger(level: Level.quiet);
       final runner = CommandRunner<int>('emb', 'test')
         ..addCommand(
           DoctorCommand(
@@ -466,7 +468,7 @@ cross:
     tearDown(() => tmp.deleteSync(recursive: true));
 
     Future<int?> probe(List<String> extra, {Logger? logger}) {
-      final log = logger ?? Logger();
+      final log = logger ?? Logger(level: Level.quiet);
       final runner = CommandRunner<int>('emb', 'test')
         ..addCommand(DoctorCommand(logger: log, host: _host));
       return runner.run(['doctor', '--offline-probe', ...extra, manifest]);
@@ -502,7 +504,7 @@ cross:
     tearDown(() => tmp.deleteSync(recursive: true));
 
     Future<int?> probe(List<String> extra, {Logger? logger}) {
-      final log = logger ?? Logger();
+      final log = logger ?? Logger(level: Level.quiet);
       final runner = CommandRunner<int>('emb', 'test')
         ..addCommand(
           DoctorCommand(

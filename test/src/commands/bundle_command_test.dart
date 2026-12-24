@@ -40,7 +40,7 @@ void main() {
     final runner = CommandRunner<int>('emb', 'test')
       ..addCommand(
         BundleCommand(
-          logger: Logger(),
+          logger: Logger(level: Level.quiet),
           host: _mac(),
           reentry: reentry,
           bundleFactory: (_) => throw StateError('must not build natively'),
@@ -113,7 +113,7 @@ void main() {
       final runner = CommandRunner<int>('emb', 'test')
         ..addCommand(
           BundleCommand(
-            logger: Logger(),
+            logger: Logger(level: Level.quiet),
             host: _mac(),
             reentry: reentry,
             bundleFactory: (_) => throw StateError('must not build natively'),
@@ -166,7 +166,11 @@ void main() {
     );
     final runner = CommandRunner<int>('emb', 'test')
       ..addCommand(
-        BundleCommand(logger: Logger(), host: _mac(), reentry: reentry),
+        BundleCommand(
+          logger: Logger(level: Level.quiet),
+          host: _mac(),
+          reentry: reentry,
+        ),
       );
 
     final code = await runner.run([

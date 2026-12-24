@@ -22,7 +22,12 @@ void main() {
 
   Future<int?> run(List<String> args) {
     final runner = CommandRunner<int>('emb', 'test')
-      ..addCommand(EnvCommand(logger: Logger(), host: _host));
+      ..addCommand(
+        EnvCommand(
+          logger: Logger(level: Level.quiet),
+          host: _host,
+        ),
+      );
     return runner.run(args);
   }
 

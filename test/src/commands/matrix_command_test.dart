@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 class _CapturingLogger extends Logger {
+  _CapturingLogger() : super(level: Level.quiet);
+
   final StringBuffer warnings = StringBuffer();
   @override
   void warn(String? message, {String tag = 'WARN', LogStyle? style}) =>
@@ -61,7 +63,12 @@ void main() {
 
   Future<int?> run(List<String> args) {
     final runner = CommandRunner<int>('emb', 'test')
-      ..addCommand(MatrixCommand(logger: Logger(), host: _host));
+      ..addCommand(
+        MatrixCommand(
+          logger: Logger(level: Level.quiet),
+          host: _host,
+        ),
+      );
     return runner.run(args);
   }
 
@@ -178,7 +185,7 @@ cross:
       final runner = CommandRunner<int>('emb', 'test')
         ..addCommand(
           MatrixCommand(
-            logger: Logger(),
+            logger: Logger(level: Level.quiet),
             host: _host,
             resolver: CrossProjectResolver(const ManifestLoader(), boards),
           ),
