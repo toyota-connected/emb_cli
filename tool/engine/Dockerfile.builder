@@ -15,6 +15,8 @@ FROM --platform=linux/amd64 debian:bookworm-slim
 
 ARG EMB_REPO=https://github.com/toyota-connected/emb_cli.git
 ARG EMB_REF=main
+# The Dart SDK that runs emb: a version (3.14.5), or the newest stable.
+ARG DART_VERSION=latest
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Build tooling for the engine + the augment rebuild + sysroot extraction.
@@ -32,11 +34,11 @@ RUN git clone --depth 1 \
 ENV PATH="/opt/depot_tools:${PATH}"
 ENV DEPOT_TOOLS_UPDATE=0
 
-# emb + a pinned Dart SDK via bootstrap; persist both on the default PATH so
+# emb + a Dart SDK (DART_VERSION) via bootstrap; persist both on the default PATH so
 # later layers and `podman run` find them (bootstrap's shellenv is per-shell).
 RUN git clone --depth 1 --branch "${EMB_REF}" "${EMB_REPO}" /opt/emb_cli \
  && cd /opt/emb_cli \
- && eval "$(python3 tool/bootstrap_dart.py --install . --shellenv)" \
+ && eval "$(python3 tool/bootstrap_dart.py --version "${DART_VERSION}" --install . --shellenv)" \
  && ln -sf "$(command -v dart)" /usr/local/bin/dart \
  && ln -sf "$(command -v emb)" /usr/local/bin/emb \
  && emb --version

@@ -4,6 +4,19 @@ New entries go here, not under the heading below. The pubspec reads
 `0.10.0-dev`, and nobody can tell whether work recorded under a published
 version shipped.
 
+## Containers
+
+- **A published image says which Dart and Flutter it carries.** The images
+  take the newest stable Flutter and Dart on the day they are built, so a tag
+  did not say which, and the recipes called them pinned when they were not.
+  The `images` workflow now reads the versions from each built image and
+  records them as labels: `dev.emb.dart-sdk` on both, `dev.emb.flutter-sdk`
+  and `dev.emb.flutter-dart-sdk` on the runtime image. Both recipes take
+  `--build-arg DART_VERSION=<version>`, next to the runtime recipe's
+  `FLUTTER_VERSION`, and the workflow has one place to pin either. The images
+  of 0.9.1 carry Dart 3.14.5, and the runtime image Flutter 3.50.4; they
+  have no labels.
+
 ## Output
 
 - **A step is reported as whole lines when stdout is not a terminal.** Piped

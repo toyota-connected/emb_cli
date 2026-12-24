@@ -1,6 +1,6 @@
 # emb engine *runtime* image (consume) — any host.
 # Minimal glibc + a Dart SDK + emb +
-# a pinned Linux Flutter SDK, so `emb aot`/`bundle` for a Linux target run inside
+# a Linux Flutter SDK (FLUTTER_VERSION), so `emb aot`/`bundle` for a Linux target run inside
 # it on a non-Linux host (gen_snapshot is a Linux x86_64 binary). The project,
 # workspace, and cache are mounted at run time; only the toolchain is baked.
 #
@@ -18,7 +18,12 @@ FROM --platform=linux/amd64 debian:bookworm-slim
 
 ARG EMB_REPO=https://github.com/toyota-connected/emb_cli.git
 ARG EMB_REF=main
+# The Flutter SDK baked in: a version (3.50.4), or the newest stable. A bundle
+# built through this image is built with it.
 ARG FLUTTER_VERSION=stable
+# The Dart SDK that runs emb: a version (3.14.5), or the newest stable. Apps
+# are compiled by the Flutter SDK's own Dart, not this one.
+ARG DART_VERSION=latest
 ENV DEBIAN_FRONTEND=noninteractive
 # tar restores an archive's owners when run as root. Under a rootless runtime
 # (podman) those ids are not mapped, and Flutter's own downloads fail to unpack
@@ -31,10 +36,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  git curl ca-certificates python3 unzip xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
-# emb + a pinned Dart SDK; persist on PATH (see Dockerfile.builder for why).
+# emb + a Dart SDK (DART_VERSION); persist on PATH (see Dockerfile.builder for why).
 RUN git clone --depth 1 --branch "${EMB_REF}" "${EMB_REPO}" /opt/emb_cli \
  && cd /opt/emb_cli \
- && eval "$(python3 tool/bootstrap_dart.py --install . --shellenv)" \
+ && eval "$(python3 tool/bootstrap_dart.py --version "${DART_VERSION}" --install . --shellenv)" \
  && ln -sf "$(command -v dart)" /usr/local/bin/dart \
  && ln -sf "$(command -v emb)" /usr/local/bin/emb \
  && emb --version

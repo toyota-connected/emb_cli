@@ -54,6 +54,11 @@ jobs:
       # which for a pull request may be in a fork.
       EMB_REPO: ${{ github.server_url }}/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
       EMB_REF: ${{ github.head_ref || github.ref_name }}
+      # What goes into the images. `latest` and `stable` take the newest
+      # stable release on the day of the build; name a version here to pin
+      # one. Either way the versions that went in are recorded on the image.
+      DART_VERSION: latest
+      FLUTTER_VERSION: stable
     steps:
       - uses: actions/checkout@v7
       # A release is a tag that names pubspec.yaml's version. Anything else is
@@ -83,6 +88,8 @@ jobs:
         run: |
           docker build -f "$DOCKERFILE" \
             --build-arg "EMB_REPO=$EMB_REPO" --build-arg "EMB_REF=$EMB_REF" \
+            --build-arg "DART_VERSION=$DART_VERSION" \
+            --build-arg "FLUTTER_VERSION=$FLUTTER_VERSION" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" \
@@ -98,6 +105,37 @@ jobs:
           docker run --rm "$NAME:$VERSION" emb --version | tee version.txt
           grep -qxF "$VERSION" version.txt || {
             echo "::error::the image does not carry emb $VERSION"; exit 1; }
+      # A tag does not say which Dart and Flutter went in, and with `latest`
+      # and `stable` a rebuild of the same tag takes newer ones. Read them
+      # from the image and put them on it as labels.
+      - name: 🏷️ Record the Dart and Flutter versions
+        env:
+          NAME: ${{ steps.what.outputs.name }}
+          VERSION: ${{ steps.what.outputs.version }}
+        run: |
+          dart=$(docker run --rm "$NAME:$VERSION" dart --version 2>&1 \
+            | sed -n 's/^Dart SDK version: \([^ ]*\).*/\1/p')
+          test -n "$dart" || { echo "::error::no Dart SDK version read from the image"; exit 1; }
+          labels=(--label "dev.emb.dart-sdk=$dart")
+          summary="| $IMAGE | emb $VERSION | Dart $dart |"
+          if [ "$IMAGE" = emb-engine-runtime ]; then
+            docker run --rm "$NAME:$VERSION" \
+              cat /emb/flutter/bin/cache/flutter.version.json > flutter.json
+            flutter=$(python3 -c 'import json; print(json.load(open("flutter.json"))["frameworkVersion"])')
+            fdart=$(python3 -c 'import json; print(json.load(open("flutter.json"))["dartSdkVersion"].split()[0])')
+            test -n "$flutter" && test -n "$fdart" || {
+              echo "::error::no Flutter SDK version read from the image"; exit 1; }
+            labels+=(--label "dev.emb.flutter-sdk=$flutter" --label "dev.emb.flutter-dart-sdk=$fdart")
+            summary="$summary Flutter $flutter (Dart $fdart) |"
+          else
+            summary="$summary |"
+          fi
+          # Labels only: the layers are the image's own.
+          printf 'FROM %s\n' "$NAME:$VERSION" | docker build "${labels[@]}" -t "$NAME:$VERSION" -
+          docker image inspect -f '{{json .Config.Labels}}' "$NAME:$VERSION"
+          test "$(docker image inspect -f '{{index .Config.Labels "dev.emb.dart-sdk"}}' "$NAME:$VERSION")" = "$dart"
+          test "$(docker run --rm "$NAME:$VERSION" emb --version | grep -cxF "$VERSION")" = 1
+          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
       - name: 🚀 Push
         if: steps.what.outputs.push == 'true'
         env:
